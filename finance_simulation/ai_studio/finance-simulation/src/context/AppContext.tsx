@@ -340,13 +340,20 @@ function reconcileLinkedPortfolio(
     const currentPrice = assetWins ? (asset.currentPrice ?? stock.currentPrice) : (stock.currentPrice ?? asset.currentPrice);
     // 利回りを手入力した側を、画面遷移・自動同期・銘柄情報の再照合より常に優先する。
     const estimatedYieldIsManual = Boolean(asset.estimatedYieldIsManual || stock.estimatedYieldIsManual);
-    const estimatedYield = stock.estimatedYieldIsManual && !asset.estimatedYieldIsManual
+    // 片側の利回り未設定・0（手入力でない）で、もう片側の利回りを消さない。
+    // 資産一覧では利回り欄が空の行が多く、0として伝播すると月平均・年額が全行0になる。
+    const preferredYield = stock.estimatedYieldIsManual && !asset.estimatedYieldIsManual
       ? stock.estimatedYield
       : asset.estimatedYieldIsManual && !stock.estimatedYieldIsManual
         ? asset.estimatedYield
         : assetWins
           ? (asset.estimatedYield ?? stock.estimatedYield)
           : (stock.estimatedYield ?? asset.estimatedYield ?? 0);
+    const otherYield = assetWins ? stock.estimatedYield : asset.estimatedYield;
+    const estimatedYield = Number(preferredYield) === 0 && !estimatedYieldIsManual
+      && Number(otherYield) > 0
+      ? otherYield
+      : preferredYield;
     const payoutDay = assetWins ? (asset.payoutDay ?? stock.payoutDay) : (stock.payoutDay ?? asset.payoutDay);
     const payoutMonths = assetWins ? (asset.payoutMonths ?? stock.payoutMonths) : (stock.payoutMonths ?? asset.payoutMonths);
     const note = assetWins ? (asset.note ?? stock.note) : (stock.note ?? asset.note);
@@ -1899,7 +1906,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const sanitizedIncomes = sanitizeCashflowItems(incomes, '収入', monthlyOverrides);
     return {
       assets,
-      dividendStocks,
+      // 手入力月額0は未設定として送らない（シート側で月平均・年額が全行0化する経路になる）。
+      dividendStocks: dividendStocks.map((stock) => {
+        if (Number(stock.manualMonthlyDividend) > 0 || stock.manualMonthlyDividend === undefined) return stock;
+        const copy = { ...stock };
+        delete copy.manualMonthlyDividend;
+        return copy;
+      }),
       expenses: sanitizedExpenses.items,
       incomes: sanitizedIncomes.items,
       sicknessSchedule,
@@ -1928,10 +1941,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       'asset',
     );
     if (Array.isArray(data.assets) || Array.isArray(data.dividendStocks)) {
-      // 全行0化ガード: リモートの評価額・投資額が一斉に0で、ローカルに
-      // 非0が残っている場合は異常としてローカル金額を保持する。
+      // 全行0化ガード: リモートの評価額・投資額・利回り・保有枚数・現在値が
+      // 一斉に0で、ローカルに非0が残っている場合は異常としてローカル値を保持する。
       const guardAllZero = <T extends { id: string }>(
-        incoming: T[], local: T[], field: 'amount' | 'investedAmount',
+        incoming: T[], local: T[], field: string,
       ): T[] => {
         const incomingTotal = incoming.reduce((sum, item) => sum + Math.abs(Number((item as Record<string, unknown>)[field]) || 0), 0);
         const localTotal = local.reduce((sum, item) => sum + Math.abs(Number((item as Record<string, unknown>)[field]) || 0), 0);
@@ -1939,11 +1952,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const byId = new Map(local.map((item) => [item.id, item]));
         return incoming.map((item) => {
           const kept = byId.get(item.id) as Record<string, unknown> | undefined;
-          return kept ? { ...item, [field]: kept[field], amountIsManual: kept.amountIsManual } : item;
+          return kept ? {
+            ...item,
+            [field]: kept[field],
+            amountIsManual: kept.amountIsManual,
+            estimatedYieldIsManual: kept.estimatedYieldIsManual,
+          } : item;
         });
       };
-      setAssets(guardAllZero(reconciled.assets, assets, 'amount'));
-      setDividendStocks(guardAllZero(reconciled.dividendStocks, dividendStocks, 'investedAmount'));
+      const guardFields = <T extends { id: string }>(incoming: T[], local: T[], fields: string[]): T[] =>
+        fields.reduce((items, field) => guardAllZero(items, local, field), incoming);
+      setAssets(guardFields(reconciled.assets, assets, ['amount', 'estimatedYield', 'shares', 'currentPrice']));
+      setDividendStocks(guardFields(
+        reconciled.dividendStocks.map((stock) => {
+          if (Number(stock.manualMonthlyDividend) > 0 || stock.manualMonthlyDividend === undefined) return stock;
+          const copy = { ...stock };
+          delete copy.manualMonthlyDividend;
+          return copy;
+        }),
+        dividendStocks,
+        ['investedAmount', 'estimatedYield', 'shares', 'currentPrice'],
+      ));
     }
     // リモート側に壊れた収支項目が残っていても取り込まない。浄化後のstateは
     // 同期基準（受信した生データ）と差分になるため、自動同期でスプシへも書き戻される。

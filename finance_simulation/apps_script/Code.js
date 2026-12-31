@@ -69,7 +69,10 @@ function assetCategoryKey_(state, value) {
 }
 function dividendNet_(d) {
   let netYield = 0; let annualNet = 0; let monthlyNet = 0;
-  if (d.manualMonthlyDividend !== undefined && d.manualMonthlyDividend !== null && d.manualMonthlyDividend !== '') {
+  // 手入力月額はアプリ・calculatedDividends_ と同じく正の値だけを有効とする。
+  // 0が入ったstate（旧クライアントや空欄の0化）を手入力として扱うと、
+  // 利回り・投資額が正常でも月平均・年額手取りが全行0になる。
+  if (number_(d.manualMonthlyDividend) > 0) {
     monthlyNet = number_(d.manualMonthlyDividend);
     annualNet = monthlyNet * 12;
     netYield = number_(d.investedAmount) > 0 ? (annualNet / number_(d.investedAmount)) * 100 : 0;
@@ -85,6 +88,23 @@ function dividendNet_(d) {
   }
   const round = function (v, n) { const f = Math.pow(10, n); return Math.round(v * f) / f; };
   return { netYield: round(netYield, 2), monthlyNet: round(monthlyNet, 1), annualNet: round(annualNet, 1) };
+}
+
+/**
+ * %列の読み戻し。書式情報が取れず小数（23%→0.23）のまま返り、前回値が
+ * %ポイント（23）だった場合は100倍して読む。これを怠ると利回りが
+ * 100分の1になり、月平均・年額手取りがほぼ0に縮小する。
+ */
+function percentCellValue_(section, row, header, previousValue) {
+  const value = section.getPercent(row, header);
+  const num = number_(value);
+  const previous = number_(previousValue);
+  if (value !== '' && value !== null && value !== undefined
+    && num > 0 && num <= 1 && previous >= 5
+    && Math.abs(num * 100 - previous) < Math.abs(num - previous)) {
+    return Math.round(num * 10000) / 100;
+  }
+  return value;
 }
 
 
@@ -437,23 +457,45 @@ function mergePreservedState_(spreadsheet, state) {
     incoming.manualCellOverrides = existing.manualCellOverrides;
   }
   // manualCellOverridesが明示的に空の場合は、計算行の手入力を消したものとして扱う。
-  // 全行0化ガード: 既存の非0評価額・投資額が一斉に0になる書き込みは異常
-  // （構成比%の読み違い等で幾何級数的に縮小した事故の再発防止）として、
-  // 既存値を保持する。個別行の0化（売却等）は従来どおり反映する。
-  const guardAllZero_ = function (items, existingItems, field) {
-    if (!items.length || !existingItems.length) return;
-    const existingTotal = existingItems.reduce(function (sum, item) { return sum + Math.abs(number_(item[field])); }, 0);
+  // 全行0化ガード: 既存の非0が一斉に0になる書き込みは異常（構成比%の
+  // 読み違い・利回り0の伝播・株価取得失敗等）として既存値を保持する。
+  // 個別行の0化（売却等）は従来どおり反映する。
+  // 参照は保存stateだけでなく可視シートも見る。保存stateが既に0に汚染
+  // されていても、シートに残る非0を描画で消さないため。
+  let sheetState = null;
+  try { sheetState = refreshFromVisibleSheets_(spreadsheet, existing); } catch (_) { sheetState = null; }
+  const guardAllZero_ = function (items, key, field) {
+    if (!items.length) return;
+    const referenceById = {};
+    [existing, sheetState].forEach(function (source) {
+      ((source && source[key]) || []).forEach(function (item) {
+        if (!item || !item.id) return;
+        const kept = referenceById[item.id];
+        if (!kept || Math.abs(number_(item[field])) > Math.abs(number_(kept[field]))) {
+          referenceById[item.id] = item;
+        }
+      });
+    });
+    const referenceItems = Object.keys(referenceById).map(function (id) { return referenceById[id]; });
+    if (!referenceItems.length) return;
+    const referenceTotal = referenceItems.reduce(function (sum, item) { return sum + Math.abs(number_(item[field])); }, 0);
     const incomingTotal = items.reduce(function (sum, item) { return sum + Math.abs(number_(item[field])); }, 0);
-    if (existingTotal <= 0 || incomingTotal !== 0) return;
-    const byId = {};
-    existingItems.forEach(function (item) { byId[item.id] = item; });
+    if (referenceTotal <= 0 || incomingTotal !== 0) return;
     items.forEach(function (item) {
-      const kept = byId[item.id];
-      if (kept) { item[field] = kept[field]; item.amountIsManual = kept.amountIsManual; }
+      const kept = referenceById[item.id];
+      if (kept) {
+        item[field] = kept[field];
+        if (field === 'amount' || field === 'investedAmount') item.amountIsManual = kept.amountIsManual;
+        if (field === 'estimatedYield') item.estimatedYieldIsManual = kept.estimatedYieldIsManual;
+      }
     });
   };
-  guardAllZero_(incoming.assets, existing.assets, 'amount');
-  guardAllZero_(incoming.dividendStocks, existing.dividendStocks, 'investedAmount');
+  ['amount', 'estimatedYield', 'shares', 'currentPrice'].forEach(function (field) {
+    guardAllZero_(incoming.assets, 'assets', field);
+  });
+  ['investedAmount', 'estimatedYield', 'shares', 'currentPrice'].forEach(function (field) {
+    guardAllZero_(incoming.dividendStocks, 'dividendStocks', field);
+  });
   return incoming;
 }
 
@@ -1958,12 +2000,12 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
         name: name || (previous && previous.name) || '', ticker: ticker,
         institution: get('口座 / 機関'), shares: get('保有枚数/口数'), averageCost: get('平均取得単価'),
         currentPrice: get('現在値'), amount: get('現在評価額 (万円)'),
-        estimatedYield: assetSection.getPercent(row, '想定利回り'), payoutMonths: get('支払月'), payoutDay: get('支払日'),
+        estimatedYield: percentCellValue_(assetSection, row, '想定利回り', previous && previous.estimatedYield), payoutMonths: get('支払月'), payoutDay: get('支払日'),
         note: get('備考'),
         linkedDividendId: normCellText_(get('同期用連携ID')) || (previous && previous.linkedDividendId) || '',
         amountIsManual: amountIsManual,
         estimatedYieldIsManual: assetSection.hasFormula(row, '想定利回り')
-          || (previous && number_(assetSection.getPercent(row, '想定利回り')) !== number_(previous.estimatedYield))
+          || (previous && number_(percentCellValue_(assetSection, row, '想定利回り', previous.estimatedYield)) !== number_(previous.estimatedYield))
           ? true : !!(previous && previous.estimatedYieldIsManual),
       });
       asset._shareCell = get('構成比');
@@ -2073,17 +2115,17 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
         market: keyOfLabel_(MARKET_LABELS, marketName),
         payoutDay: dayMatch ? Number(dayMatch[1]) : '', frequency: frequency,
         customFrequencyLabel: customFrequencyLabel, investedAmount: get('投資額 (万円)'),
-        estimatedYield: dividendSection.getPercent(row, '想定利回り'),
+        estimatedYield: percentCellValue_(dividendSection, row, '想定利回り', previous && previous.estimatedYield),
         excludeFromPortfolio: ['除外', 'true', 'TRUE', 'ON', 'はい'].indexOf(normCellText_(get('ポートフォリオ除外'))) >= 0,
         shares: get('保有枚数/口数'), averageCost: get('平均取得単価'), currentPrice: get('現在値'),
-        usTaxRate: dividendSection.getPercent(row, '米国税率 (%)'),
-        jpTaxRate: dividendSection.getPercent(row, '日本税率 (%)'),
+        usTaxRate: percentCellValue_(dividendSection, row, '米国税率 (%)', previous && previous.usTaxRate),
+        jpTaxRate: percentCellValue_(dividendSection, row, '日本税率 (%)', previous && previous.jpTaxRate),
         payoutMonths: get('支払月'), manualMonthlyDividend: get('手入力月額 (万円)'),
         note: get('備考'),
         linkedAssetId: normCellText_(get('同期用連携ID')) || (previous && previous.linkedAssetId) || '',
         amountIsManual: divAmountIsManual,
         estimatedYieldIsManual: dividendSection.hasFormula(row, '想定利回り')
-          || (previous && number_(dividendSection.getPercent(row, '想定利回り')) !== number_(previous.estimatedYield))
+          || (previous && number_(percentCellValue_(dividendSection, row, '想定利回り', previous.estimatedYield)) !== number_(previous.estimatedYield))
           ? true : !!(previous && previous.estimatedYieldIsManual),
       });
       // 計算列（税引後実質・月平均手取り・年額手取り）を書き換えたら連動させる。
@@ -2098,7 +2140,8 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
         const net = dividendNet_(stock);
         const monthlyCell = get('月平均手取り');
         const annualCell = get('年額手取り');
-        const netYieldCell = dividendSection.getPercent(row, '税引後実質');
+        const netYieldCell = percentCellValue_(dividendSection, row, '税引後実質',
+          dividendNet_(previous).netYield);
         // 計算列に式があれば、計算値と一致していても結果を手入力として保持する。
         if (monthlyCell !== '' && monthlyCell !== null && monthlyCell !== undefined
           && (dividendSection.hasFormula(row, '月平均手取り')
@@ -2486,7 +2529,13 @@ function dividendFromAsset_(asset, existing) {
     shares: source.shares,
     averageCost: source.averageCost,
     currentPrice: source.currentPrice,
-    estimatedYield: source.estimatedYield === undefined ? number_(existing && existing.estimatedYield) : source.estimatedYield,
+    // 資産側の利回り未設定・0（手入力でない）で配当側の利回りを消さない。
+    // 資産一覧では利回り欄が空の行が多く、0として伝播すると月平均・年額が全行0になる。
+    estimatedYield: source.estimatedYield === undefined
+      || (number_(source.estimatedYield) === 0 && !source.estimatedYieldIsManual
+        && number_(existing && existing.estimatedYield) > 0)
+      ? number_(existing && existing.estimatedYield) : source.estimatedYield,
+    estimatedYieldIsManual: !!(source.estimatedYieldIsManual || (existing && existing.estimatedYieldIsManual)),
     payoutMonths: source.payoutMonths !== undefined ? source.payoutMonths : existing && existing.payoutMonths || [],
     payoutDay: source.payoutDay !== undefined ? source.payoutDay : existing && existing.payoutDay,
     usTaxRate: existing && existing.usTaxRate === undefined ? 0 : existing && existing.usTaxRate,
@@ -2510,7 +2559,11 @@ function assetFromDividend_(existing, stock) {
     shares: source.shares,
     averageCost: source.averageCost,
     currentPrice: source.currentPrice,
-    estimatedYield: source.estimatedYield,
+    // 配当側の利回り0（手入力でない）で資産側の利回りを消さない（逆向きも同じ）。
+    estimatedYield: number_(source.estimatedYield) === 0 && !source.estimatedYieldIsManual
+      && number_(existing && existing.estimatedYield) > 0
+      ? existing.estimatedYield : source.estimatedYield,
+    estimatedYieldIsManual: !!(source.estimatedYieldIsManual || (existing && existing.estimatedYieldIsManual)),
     payoutMonths: source.payoutMonths,
     payoutDay: source.payoutDay,
     institution: existing && existing.institution || (source.market === 'US' ? '証券口座' : '金融機関'),
@@ -2749,7 +2802,14 @@ function normalizeState_(state) {
   });
   return {
     assets: assets,
-    dividendStocks: Array.isArray(state.dividendStocks) ? state.dividendStocks : [],
+    // 手入力月額0は未設定として落とす（残すと月平均・年額が全行0化する経路になる）。
+    dividendStocks: (Array.isArray(state.dividendStocks) ? state.dividendStocks : []).map(function (stock) {
+      if (!stock || number_(stock.manualMonthlyDividend) > 0) return stock;
+      if (stock.manualMonthlyDividend === undefined) return stock;
+      const copy = Object.assign({}, stock);
+      delete copy.manualMonthlyDividend;
+      return copy;
+    }),
     expenses: expenses,
     incomes: incomes,
     sicknessSchedule: Array.isArray(state.sicknessSchedule) ? state.sicknessSchedule : [],

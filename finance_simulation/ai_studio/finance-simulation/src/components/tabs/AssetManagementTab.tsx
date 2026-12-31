@@ -469,7 +469,8 @@ export const AssetManagementTab: React.FC = () => {
           : calculateAssetAmountManYen(quote.price, result.target.shares, quote.priceBasis, quote.currency, usdJpy || 1);
         updateAssetRef.current(result.target.id, {
           ...(ticker !== result.target.ticker ? { ticker } : {}),
-          currentPrice: quote.price,
+          // 株価取得失敗時の0で現在値を消さない。
+          ...(quote.price > 0 ? { currentPrice: quote.price } : {}),
           // 手入力した現在評価額は株価×保有枚数で上書きしない（現在値だけ更新）。
           ...(result.target.amountIsManual
             ? { amountIsManual: true }

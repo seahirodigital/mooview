@@ -8,11 +8,12 @@ const EDITABLE_SHEET_NAMES = [LEDGER_SHEET_NAME];
 // 1:タイトル 2:メタ(revision/更新日時) 3:空行
 // 資産: 見出し4 / 列見出し5 / データ6-205
 // 配当銘柄: 見出し207 / 列見出し208 / データ209-308
-// 月次収支: 見出し310 / 列見出し311 / データ312-411
-// 配当実績: 見出し413 / 列見出し414(A=id,B=銘柄,C以降=YYYY-MM) / データ415-514
-// 月末固定: 見出し516 / 列見出し517 / データ518-617
-// 月次計画JSON: 見出し619 / A620にJSON
-// 設定JSON: 見出し622 / A623にJSON
+// 家計CFの月次表: 見出し310 / 列見出し311 / データ312-511
+//   アプリ資産管理タブの「家計CFの月次表」と同一構成（区分/項目名 × 月列）。
+// 配当実績: 見出し513 / 列見出し514(A=銘柄,B以降=YYYY-MM,右端=同期用ID) / データ515-614
+// 月末固定: 見出し616 / 列見出し617 / データ618-717
+// 月次計画JSON: 見出し719 / A720にJSON
+// 設定JSON: 見出し722 / A723にJSON
 // 列見出し・列順・表示名はVercelアプリ画面（資産管理／配当タブ）と同一。
 // アプリに無い同期用項目は右端に寄せる。
 const ASSET_CATEGORY_LABELS = {
@@ -83,13 +84,12 @@ const LEDGER_LAYOUT = {
     headers: ['順序', '区分', '資産名称', 'ティッカー', '口座 / 機関', '保有枚数/口数', '平均取得単価', '現在値', '現在評価額 (万円)', '構成比', '想定利回り', '支払月', '支払日', '備考', '同期用ID', '同期用連携ID'] },
   dividends: { titleRow: 207, headerRow: 208, firstRow: 209, lastRow: 308,
     headers: ['ティッカー', '銘柄名称', '市場 / 支払日', '分配頻度', '投資額 (万円)', '想定利回り', '税引後実質', '月平均手取り', '年額手取り', 'ポートフォリオ除外', '保有枚数/口数', '平均取得単価', '現在値', '米国税率 (%)', '日本税率 (%)', '支払月', '手入力月額 (万円)', '備考', '同期用ID', '同期用連携ID', '同期用頻度ラベル'] },
-  cashflow: { titleRow: 310, headerRow: 311, firstRow: 312, lastRow: 411,
-    headers: ['収支', '項目名', '分類', '月額 (万円)', '年間換算', '備考', '繰り返し', '同期用ID'] },
-  actuals: { titleRow: 413, headerRow: 414, firstRow: 415, lastRow: 514 },
-  snapshots: { titleRow: 516, headerRow: 517, firstRow: 518, lastRow: 617,
+  monthly: { titleRow: 310, headerRow: 311, firstRow: 312, lastRow: 511 },
+  actuals: { titleRow: 513, headerRow: 514, firstRow: 515, lastRow: 614 },
+  snapshots: { titleRow: 616, headerRow: 617, firstRow: 618, lastRow: 717,
     headers: ['月', 'コア株式', '高配当', '現金', 'その他', '純資産', '配当実績', '固定日時', '収入合計', '支出合計', '同期用区分別JSON'] },
-  planJsonRow: 620,
-  settingsJsonRow: 623,
+  planJsonRow: 720,
+  settingsJsonRow: 723,
 };
 
 function configureFinanceSimulationSyncToken(token) {
@@ -288,22 +288,23 @@ function writeLedgerSheet_(spreadsheet, state) {
       d.usTaxRate, d.jpTaxRate, (d.payoutMonths || []).join(','), d.manualMonthlyDividend,
       d.note || '', d.id, d.linkedAssetId || '', d.customFrequencyLabel || ''];
   }));
-  const cashflow = state.incomes.map(function (item) { return Object.assign({ type: 'income' }, item); })
-    .concat(state.expenses.map(function (item) { return Object.assign({ type: 'expense' }, item); }));
-  writeLedgerSection_(sheet, L.cashflow, '【家計CFの月次表】生活費一覧・月次収入内訳', cashflow.map(function (item) {
-    return [item.type === 'income' ? '収入' : '支出', item.name,
-      labelOf_(CASHFLOW_CATEGORY_LABELS, item.category), item.amount,
-      Math.round(number_(item.amount) * 12 * 10) / 10, item.note || '',
-      item.type === 'income' ? (item.isRecurring !== false ? '毎月' : '単発') : '', item.id];
-  }));
+  writeMonthlyMatrix_(sheet, state);
   const months = actualMonths_(state);
   const actualLayout = Object.assign({}, L.actuals, { headers: ['銘柄'].concat(months).concat(['同期用ID']) });
-  writeLedgerSection_(sheet, actualLayout, '【配当実績（手入力・万円）】', state.dividendStocks.map(function (d) {
+  const actualRows = state.dividendStocks.map(function (d) {
     const byMonth = state.dividendActuals[d.id] || {};
     return [(d.ticker || '') + ' ' + (d.name || '')].concat(months.map(function (m) {
       return byMonth[m] === undefined ? '' : byMonth[m];
     })).concat([d.id]);
-  }));
+  });
+  // アプリの配当実績グラフと同一の月次合計（全銘柄合計、小数2桁丸め）。
+  actualRows.push(['月次合計'].concat(months.map(function (m) {
+    const total = state.dividendStocks.reduce(function (sum, d) {
+      return sum + number_(state.dividendActuals[d.id] && state.dividendActuals[d.id][m]);
+    }, 0);
+    return Math.round(total * 100) / 100;
+  })).concat(['row_dividend_actual_total']));
+  writeLedgerSection_(sheet, actualLayout, '【配当実績（手入力・万円）】', actualRows);
   const snapshotRows = Object.keys(state.monthlySnapshots).sort().map(function (monthKey) {
     const snap = state.monthlySnapshots[monthKey] || {};
     const totals = snap.categoryTotals || {};
@@ -362,12 +363,364 @@ function readLedgerSection_(sheet, layout) {
   return { headers: headers, rows: rows };
 }
 
+/** アプリの labelFor（customLabels優先）と同一。 */
+function labelFor_(state, id, fallback) {
+  return (state.customLabels && state.customLabels[id]) || fallback;
+}
+
+/** timelineColumns。空ならアプリ既定（当月から28か月、1月のみ年表記）を生成する。 */
+function timelineColumnsOf_(state) {
+  if (Array.isArray(state.timelineColumns) && state.timelineColumns.length) return state.timelineColumns;
+  const now = new Date();
+  const startKey = now.getFullYear() * 12 + now.getMonth();
+  const columns = [];
+  for (let index = 0; index < 28; index += 1) {
+    const key = startKey + index;
+    const year = Math.floor(key / 12);
+    const month = (key % 12) + 1;
+    columns.push({
+      id: year + '-' + ('0' + month).slice(-2),
+      label: index === 0 || month === 1 ? year + '年' + month + '月' : month + '月',
+      year: year, month: month, isCurrent: index === 0,
+    });
+  }
+  return columns;
+}
+
+function isPastColumn_(column) {
+  const now = new Date();
+  return !!(column && column.year && column.month
+    && (column.year * 12 + column.month - 1) < (now.getFullYear() * 12 + now.getMonth()));
+}
+
+function round1_(value) { return Math.round(number_(value) * 10) / 10; }
+
+/** アプリ totalInvestedDividends と同一: 除外指定銘柄を除く投資額合計。 */
+function investedDividendsTotal_(state) {
+  return round1_(state.dividendStocks
+    .filter(function (stock) { return !stock.excludeFromPortfolio; })
+    .reduce(function (sum, stock) {
+      const matching = state.assets.filter(function (asset) {
+        return asset.linkedDividendId === stock.id
+          || (normalizeTicker_(asset.ticker) && normalizeTicker_(asset.ticker) === normalizeTicker_(stock.ticker));
+      });
+      const amount = matching.length
+        ? matching.reduce(function (assetSum, asset) { return assetSum + number_(asset.amount); }, 0)
+        : number_(stock.investedAmount);
+      return sum + amount;
+    }, 0));
+}
+
+/** アプリ getMonthlyDividendForCol と同一: 支払月のみ年額手取り/支払回数。 */
+function dividendForColumn_(state, column) {
+  const month = (column && column.month) || 1;
+  let sum = 0;
+  state.dividendStocks.forEach(function (stock) {
+    const months = Array.isArray(stock.payoutMonths) && stock.payoutMonths.length
+      ? stock.payoutMonths
+      : stock.frequency === 'semi_annual' ? [6, 12]
+        : stock.frequency === 'quarterly' ? [3, 6, 9, 12]
+          : stock.frequency === 'annual' ? [12]
+            : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    if (months.indexOf(month) < 0) return;
+    if (stock.manualMonthlyDividend !== undefined && number_(stock.manualMonthlyDividend) > 0) {
+      sum += number_(stock.manualMonthlyDividend);
+    } else {
+      sum += dividendNet_(stock).annualNet / months.length;
+    }
+  });
+  return round1_(sum);
+}
+
+function incomeColAmount_(state, item, column) {
+  const override = state.monthlyOverrides[item.id] && state.monthlyOverrides[item.id][column.id];
+  if (override !== undefined) return number_(override);
+  if (item.id === 'inc_dividend' || item.category === 'dividend') return dividendForColumn_(state, column);
+  return number_(item.amount);
+}
+
+function expenseColAmount_(state, item, column) {
+  // アプリと同一: 家賃は基準額を毎月必ず引く（単月上書きで戻らない）。
+  if (String(item.name || '').replace(/[\s　]/g, '').indexOf('家賃') >= 0) return number_(item.amount);
+  const override = state.monthlyOverrides[item.id] && state.monthlyOverrides[item.id][column.id];
+  if (override !== undefined) return number_(override);
+  return number_(item.amount);
+}
+
+/**
+ * アプリ資産管理タブ「家計CFの月次表」と同一の行構成・計算で表を作る。
+ * 戻り値 rows: {category, name, values[], syncId, syncCategory, base, recurring, note, kind}
+ * kind: computed（計算のみ）/ prog（資産推移・編集可）/ income / expense / section / total
+ */
+function monthlyMatrixRows_(state) {
+  const columns = timelineColumnsOf_(state);
+  const overrides = state.monthlyOverrides || {};
+  const currentIdxRaw = columns.findIndex(function (column) { return column.isCurrent; });
+  const currentIdx = currentIdxRaw >= 0 ? currentIdxRaw : 0;
+
+  const incomeTotals = columns.map(function (column) {
+    return round1_(state.incomes.reduce(function (sum, item) { return sum + incomeColAmount_(state, item, column); }, 0));
+  });
+  const expenseTotals = columns.map(function (column) {
+    return round1_(state.expenses.reduce(function (sum, item) { return sum + expenseColAmount_(state, item, column); }, 0));
+  });
+  const surplus = columns.map(function (_, index) { return round1_(incomeTotals[index] - expenseTotals[index]); });
+
+  const cumulativeSurplus = [];
+  let running = 0;
+  columns.forEach(function (_, index) {
+    if (index > currentIdx) running += surplus[index - 1] || 0;
+    cumulativeSurplus.push(index <= currentIdx ? 0 : round1_(running));
+  });
+
+  const cashTotal = Math.round(totalForCategory_(state.assets, 'cash'));
+  const hasRentAccount = state.assets.some(function (asset) {
+    const name = String(asset.name || '').replace(/[\s　]/g, '');
+    const category = state.customAssetCategories.find(function (item) { return item && item.id === asset.category; });
+    return name.indexOf('家賃口座') >= 0
+      || String(category && category.label || '').replace(/[\s　]/g, '').indexOf('家賃口座') >= 0;
+  });
+  const rentInCash = state.assets.some(function (asset) {
+    return asset.category === 'cash' && String(asset.name || '').replace(/[\s　]/g, '').indexOf('家賃口座') >= 0;
+  });
+  const cashPool = [];
+  let accumulatedRent = 0;
+  let accumulatedCashflow = 0;
+  columns.forEach(function (column, index) {
+    if (isPastColumn_(column)) {
+      cashPool.push(number_(overrides.prog_cash_pool && overrides.prog_cash_pool[column.id]));
+      return;
+    }
+    if (index > currentIdx) {
+      accumulatedRent += state.expenses
+        .filter(function (item) { return String(item.name || '').replace(/[\s　]/g, '').indexOf('家賃') >= 0; })
+        .reduce(function (sum, item) { return sum + expenseColAmount_(state, item, column); }, 0);
+      accumulatedCashflow += surplus[index - 1] || 0;
+    }
+    const rentDeduction = hasRentAccount && rentInCash ? round1_(accumulatedRent) : 0;
+    cashPool.push(round1_(cashTotal + accumulatedCashflow - rentDeduction));
+  });
+
+  const customTotal = round1_(state.assets
+    .filter(function (asset) { return ['cash', 'core_stocks', 'dividend_stocks', 'illiquid_other'].indexOf(asset.category) < 0; })
+    .reduce(function (sum, asset) { return sum + number_(asset.amount); }, 0));
+  const netWorthTotal = Math.round(totalForCategory_(state.assets, 'cash'))
+    + Math.round(totalForCategory_(state.assets, 'core_stocks'))
+    + Math.round(totalForCategory_(state.assets, 'dividend_stocks'))
+    + Math.round(totalForCategory_(state.assets, 'illiquid_other'))
+    + Math.round(customTotal);
+
+  const progValue = function (rowId, column, fallback) {
+    const override = overrides[rowId] && overrides[rowId][column.id];
+    return override !== undefined ? number_(override) : fallback;
+  };
+  const rows = [];
+  const push = function (row) { rows.push(row); };
+
+  push({ category: '資産', name: labelFor_(state, 'prog_total_net_worth', '総純資産推計'), kind: 'computed',
+    syncId: 'prog_total_net_worth',
+    values: columns.map(function (_, index) { return Math.round(netWorthTotal + (cumulativeSurplus[index] || 0)); }) });
+  push({ category: '', name: labelFor_(state, 'prog_core_stocks', 'コア株式 (S&P500)'), kind: 'prog',
+    syncId: 'prog_core_stocks',
+    values: columns.map(function (column) {
+      return progValue('prog_core_stocks', column, Math.round(totalForCategory_(state.assets, 'core_stocks')));
+    }) });
+  push({ category: '', name: labelFor_(state, 'prog_dividend_stocks', '高配当ポートフォリオ'), kind: 'prog',
+    syncId: 'prog_dividend_stocks',
+    values: columns.map(function (column) {
+      return progValue('prog_dividend_stocks', column, investedDividendsTotal_(state));
+    }) });
+  push({ category: '', name: labelFor_(state, 'prog_cash_pool', '現金・投資余力累積'), kind: 'prog',
+    syncId: 'prog_cash_pool',
+    values: columns.map(function (column, index) {
+      return isPastColumn_(column) ? cashPool[index] : progValue('prog_cash_pool', column, cashPool[index]);
+    }) });
+  push({ category: '', name: labelFor_(state, 'prog_illiquid', '金・確定拠出・他'), kind: 'prog',
+    syncId: 'prog_illiquid',
+    values: columns.map(function (column) {
+      return progValue('prog_illiquid', column, Math.round(totalForCategory_(state.assets, 'illiquid_other')));
+    }) });
+  state.customAssetCategories
+    .filter(function (category) {
+      return category && state.assets.some(function (asset) { return asset.category === category.id; });
+    })
+    .forEach(function (category) {
+      const rowId = 'prog_category_' + category.id;
+      const total = round1_(totalForCategory_(state.assets, category.id));
+      push({ category: '', name: labelFor_(state, rowId, category.label || category.id), kind: 'prog',
+        syncId: rowId,
+        values: columns.map(function (column) { return progValue(rowId, column, total); }) });
+    });
+
+  push({ category: '', name: labelFor_(state, 'sec_income', '【1. 入金（月次収入内訳）】'), kind: 'section',
+    syncId: 'sec_income', values: columns.map(function () { return ''; }) });
+  state.incomes.forEach(function (item, index) {
+    push({ category: index === 0 ? '収入' : '', name: item.name, kind: 'income', syncId: item.id,
+      syncCategory: labelOf_(CASHFLOW_CATEGORY_LABELS, item.category), base: item.amount,
+      recurring: item.isRecurring !== false ? '毎月' : '単発', note: item.note || '',
+      values: columns.map(function (column) { return incomeColAmount_(state, item, column); }) });
+  });
+  push({ category: '', name: labelFor_(state, 'row_income_total', '収入小計'), kind: 'total',
+    syncId: 'row_income_total', values: incomeTotals });
+
+  push({ category: '', name: labelFor_(state, 'sec_expense', '【2. 出金（生活費の出費・固定費・変動費・税金・特損）】'), kind: 'section',
+    syncId: 'sec_expense', values: columns.map(function () { return ''; }) });
+  state.expenses.forEach(function (item, index) {
+    push({ category: index === 0 ? '支出' : '', name: item.name, kind: 'expense', syncId: item.id,
+      syncCategory: labelOf_(CASHFLOW_CATEGORY_LABELS, item.category), base: item.amount,
+      recurring: '', note: item.note || '',
+      values: columns.map(function (column) { return expenseColAmount_(state, item, column); }) });
+  });
+  push({ category: '', name: labelFor_(state, 'row_expense_total', '支出小計'), kind: 'total',
+    syncId: 'row_expense_total',
+    values: expenseTotals.map(function (value) { return -value; }) });
+  push({ category: '余剰', name: labelFor_(state, 'row_surplus', '差引余剰 (投資積立原資)'), kind: 'total',
+    syncId: 'row_surplus', values: surplus });
+
+  return { columns: columns, rows: rows };
+}
+
+const MONTHLY_SYNC_HEADERS = ['同期用ID', '同期用分類', '同期用基準月額 (万円)', '同期用繰り返し', '同期用備考'];
+
+function writeMonthlyMatrix_(sheet, state) {
+  const layout = LEDGER_LAYOUT.monthly;
+  const matrix = monthlyMatrixRows_(state);
+  const headers = [labelFor_(state, 'header_category', '区分'), labelFor_(state, 'header_name', '項目名')]
+    .concat(matrix.columns.map(function (column) {
+      return labelFor_(state, 'header_month_' + column.id, column.label);
+    }))
+    .concat(MONTHLY_SYNC_HEADERS);
+  sheet.getRange(layout.titleRow, 1).setValue('【家計CFの月次表】').setFontWeight('bold').setFontSize(12).setBackground('#dbeafe');
+  sheet.getRange(layout.headerRow, 1, 1, headers.length).setValues([headers])
+    .setFontWeight('bold').setBackground('#eff6ff');
+  const capacity = layout.lastRow - layout.firstRow + 1;
+  const rows = matrix.rows.slice(0, capacity).map(function (row) {
+    return [row.category, row.name].concat(row.values)
+      .concat([row.syncId || '', row.syncCategory || '',
+        row.base === undefined ? '' : row.base, row.recurring || '', row.note || '']);
+  });
+  if (rows.length) {
+    sheet.getRange(layout.firstRow, 1, rows.length, headers.length).setValues(rows);
+  }
+  for (let index = 0; index < matrix.columns.length; index += 1) {
+    sheet.setColumnWidth(3 + index, 78);
+  }
+}
+
+/**
+ * 家計CFの月次表を読み戻す。新レイアウト（区分/項目名×月列）と
+ * 旧レイアウト（収支/項目名/分類/月額の項目リスト）の両方を受ける。
+ */
+function readMonthlyMatrix_(sheet, result) {
+  const layout = LEDGER_LAYOUT.monthly;
+  const width = sheet.getLastColumn();
+  if (!width) return;
+  const headers = sheet.getRange(layout.headerRow, 1, 1, width).getValues()[0].map(String);
+  const count = layout.lastRow - layout.firstRow + 1;
+  const values = sheet.getRange(layout.firstRow, 1, count, width).getValues()
+    .filter(function (row) { return row.some(function (value) { return value !== ''; }); });
+  if (!values.length) return;
+
+  if (headers[0] === '収支') {
+    // 旧レイアウト互換
+    const items = values.map(function (row) {
+      if (!row[7] && (row[0] === 'income' || row[0] === 'expense')) {
+        return { type: row[0], id: row[1], name: row[2], category: keyOfLabel_(CASHFLOW_CATEGORY_LABELS, row[3]),
+          amount: row[4], isRecurring: row[5], note: row[6] };
+      }
+      return { type: String(row[0]).trim() === '収入' || row[0] === 'income' ? 'income' : 'expense',
+        name: row[1], category: keyOfLabel_(CASHFLOW_CATEGORY_LABELS, row[2]), amount: row[3],
+        note: row[5], isRecurring: String(row[6]).trim() === '単発' ? 'false' : 'true', id: row[7] };
+    });
+    result.incomes = items.filter(function (row) { return row.type === 'income'; }).map(incomeFromRow_);
+    result.expenses = items.filter(function (row) { return row.type === 'expense'; }).map(expenseFromRow_);
+    return;
+  }
+
+  const syncIdIndex = headers.indexOf('同期用ID');
+  if (syncIdIndex < 2) return;
+  const columns = timelineColumnsOf_(result);
+  const monthCount = Math.min(syncIdIndex - 2, columns.length);
+  const overrides = result.monthlyOverrides || (result.monthlyOverrides = {});
+  const seenIncomeIds = {};
+  const seenExpenseIds = {};
+  let section = '';
+  let sawItemRow = false;
+
+  const applyMonthCells = function (rowId, row) {
+    const next = Object.assign({}, overrides[rowId] || {});
+    for (let index = 0; index < monthCount; index += 1) {
+      const column = columns[index];
+      const value = row[2 + index];
+      if (value === '' || value === null || value === undefined) delete next[column.id];
+      else next[column.id] = number_(value);
+    }
+    overrides[rowId] = next;
+  };
+
+  values.forEach(function (row) {
+    const category = String(row[0] || '').trim();
+    const name = String(row[1] || '').trim();
+    const syncId = String(row[syncIdIndex] || '').trim();
+    if (syncId === 'sec_income') { section = 'income'; return; }
+    if (syncId === 'sec_expense') { section = 'expense'; return; }
+    if (['prog_total_net_worth', 'row_income_total', 'row_expense_total', 'row_surplus'].indexOf(syncId) >= 0) return;
+    if (syncId.indexOf('prog_') === 0) { applyMonthCells(syncId, row); return; }
+    if (!name && !syncId) return;
+
+    let kind = '';
+    if (result.incomes.some(function (item) { return item.id === syncId; })) kind = 'income';
+    else if (result.expenses.some(function (item) { return item.id === syncId; })) kind = 'expense';
+    else if (category === '収入' || section === 'income') kind = 'income';
+    else if (category === '支出' || section === 'expense') kind = 'expense';
+    if (!kind) return;
+    sawItemRow = true;
+
+    const list = kind === 'income' ? result.incomes : result.expenses;
+    let item = list.filter(function (candidate) { return candidate.id === syncId; })[0];
+    if (!item) {
+      item = kind === 'income'
+        ? { id: syncId || Utilities.getUuid(), name: name, amount: 0, category: 'other', isRecurring: true, note: '' }
+        : { id: syncId || Utilities.getUuid(), name: name, amount: 0, category: 'other', note: '' };
+      list.push(item);
+    }
+    if (name) item.name = name;
+    const syncCategory = row[syncIdIndex + 1];
+    if (syncCategory) item.category = keyOfLabel_(CASHFLOW_CATEGORY_LABELS, syncCategory);
+    const base = row[syncIdIndex + 2];
+    if (base !== '' && base !== null && base !== undefined) item.amount = number_(base);
+    if (kind === 'income') {
+      const recurring = String(row[syncIdIndex + 3] || '').trim();
+      if (recurring) item.isRecurring = recurring !== '単発';
+      seenIncomeIds[item.id] = true;
+    } else {
+      seenExpenseIds[item.id] = true;
+    }
+    const note = row[syncIdIndex + 4];
+    if (note !== undefined && note !== null) item.note = String(note);
+    // 配当収入行はアプリでも計算表示のみ（編集不可）のため月セルは読み戻さない。
+    if (!(kind === 'income' && (item.id === 'inc_dividend' || item.category === 'dividend'))) {
+      applyMonthCells(item.id, row);
+    }
+  });
+
+  // シートで削除された収入・支出行はstateからも削除する。
+  if (sawItemRow) {
+    result.incomes = result.incomes.filter(function (item) { return seenIncomeIds[item.id]; });
+    result.expenses = result.expenses.filter(function (item) { return seenExpenseIds[item.id]; });
+  }
+}
+
 function refreshFromVisibleSheets_(spreadsheet, baseState) {
   const result = normalizeState_(baseState);
   const sheet = spreadsheet.getSheetByName(LEDGER_SHEET_NAME);
   const hasLedger = sheet && String(sheet.getRange(1, 1).getValue() || '').indexOf('finance_simulation') === 0;
   if (!hasLedger) return refreshFromLegacySheets_(spreadsheet, result);
   const L = LEDGER_LAYOUT;
+  // 月次計画・設定JSONを先に読み、可視表の編集をその上へ重ねる。
+  const plan = readLedgerJson_(sheet, L.planJsonRow) || readLedgerJson_(sheet, 620);
+  const settings = readLedgerJson_(sheet, L.settingsJsonRow) || readLedgerJson_(sheet, 623);
+  Object.assign(result, plan || {}, settings || {});
   const assets = readLedgerSection_(sheet, L.assets).rows;
   if (assets.length) {
     result.assets = assets.map(function (row) {
@@ -420,21 +773,11 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
       });
     });
   }
-  const cashflow = readLedgerSection_(sheet, L.cashflow).rows;
-  if (cashflow.length) {
-    const items = cashflow.map(function (row) {
-      if (!row[7] && (row[0] === 'income' || row[0] === 'expense')) {
-        return { type: row[0], id: row[1], name: row[2], category: keyOfLabel_(CASHFLOW_CATEGORY_LABELS, row[3]),
-          amount: row[4], isRecurring: row[5], note: row[6] };
-      }
-      return { type: String(row[0]).trim() === '収入' || row[0] === 'income' ? 'income' : 'expense',
-        name: row[1], category: keyOfLabel_(CASHFLOW_CATEGORY_LABELS, row[2]), amount: row[3],
-        note: row[5], isRecurring: String(row[6]).trim() === '単発' ? 'false' : 'true', id: row[7] };
-    });
-    result.incomes = items.filter(function (row) { return row.type === 'income'; }).map(incomeFromRow_);
-    result.expenses = items.filter(function (row) { return row.type === 'expense'; }).map(expenseFromRow_);
+  readMonthlyMatrix_(sheet, result);
+  let actuals = readLedgerSection_(sheet, L.actuals);
+  if (!actuals.rows.length) {
+    actuals = readLedgerSection_(sheet, { headerRow: 414, firstRow: 415, lastRow: 514 });
   }
-  const actuals = readLedgerSection_(sheet, L.actuals);
   if (actuals.rows.length) {
     const idIndex = actuals.headers.indexOf('同期用ID');
     const legacy = idIndex === -1; // 旧: A=id,B=銘柄,C以降=月
@@ -444,7 +787,7 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
     const nextActuals = {};
     actuals.rows.forEach(function (row) {
       const stockId = String((legacy ? row[0] : row[idIndex]) || '');
-      if (!stockId) return;
+      if (!stockId || stockId === 'row_dividend_actual_total') return;
       const byMonth = {};
       months.forEach(function (monthKey, index) {
         const value = row[index + monthStart];
@@ -459,7 +802,10 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
     });
     result.dividendActuals = nextActuals;
   }
-  const snapshots = readLedgerSection_(sheet, L.snapshots).rows;
+  let snapshots = readLedgerSection_(sheet, L.snapshots).rows;
+  if (!snapshots.length) {
+    snapshots = readLedgerSection_(sheet, { headerRow: 517, firstRow: 518, lastRow: 617 }).rows;
+  }
   snapshots.forEach(function (row) {
     const monthKey = String(row[0] || '');
     if (!/^\d{4}-\d{2}$/.test(monthKey) || result.monthlySnapshots[monthKey]) return;
@@ -476,9 +822,6 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
       expenseTotal: optionalNumber_(row[9]),
     };
   });
-  const plan = readLedgerJson_(sheet, L.planJsonRow);
-  const settings = readLedgerJson_(sheet, L.settingsJsonRow);
-  Object.assign(result, plan || {}, settings || {});
   return normalizeState_(result);
 }
 
@@ -713,10 +1056,10 @@ function synchronizeCurrentPlan_(state) {
       : item;
   });
   const totals = {
-    prog_core_stocks: totalForCategory_(normalized.assets, 'core_stocks'),
-    prog_dividend_stocks: totalForCategory_(normalized.assets, 'dividend_stocks'),
-    prog_cash_pool: totalForCategory_(normalized.assets, 'cash'),
-    prog_illiquid: totalForCategory_(normalized.assets, 'illiquid_other'),
+    prog_core_stocks: Math.round(totalForCategory_(normalized.assets, 'core_stocks')),
+    prog_dividend_stocks: investedDividendsTotal_(normalized),
+    prog_cash_pool: Math.round(totalForCategory_(normalized.assets, 'cash')),
+    prog_illiquid: Math.round(totalForCategory_(normalized.assets, 'illiquid_other')),
   };
   const hasRentAccount = normalized.assets.some(function (asset) {
     const name = String(asset.name || '').replace(/[\s　]/g, '');
@@ -806,6 +1149,7 @@ function monthlySurplusForColumn_(state, column) {
     return sum + number_(item.amount);
   }, 0);
   const expense = state.expenses.reduce(function (sum, item) {
+    if (String(item.name || '').replace(/[\s　]/g, '').indexOf('家賃') >= 0) return sum + number_(item.amount);
     const override = columnId && state.monthlyOverrides[item.id] && state.monthlyOverrides[item.id][columnId];
     return sum + (override !== undefined ? number_(override) : number_(item.amount));
   }, 0);

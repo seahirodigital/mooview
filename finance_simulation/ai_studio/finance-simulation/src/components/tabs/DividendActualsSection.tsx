@@ -1,5 +1,12 @@
 import React, { useMemo, useState } from 'react';
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+
+// 銘柄ごとの積み上げ色。銘柄数が増えたら循環する。
+const STOCK_COLORS = [
+  '#0071e3', '#34c759', '#ff9500', '#af52de', '#ff3b30',
+  '#5ac8fa', '#ffcc00', '#ff2d55', '#64d2ff', '#30d158',
+  '#bf5af2', '#ffd60a',
+];
 import { useApp } from '../../context/AppContext';
 import type { MonthlySnapshot } from '../../types';
 
@@ -31,6 +38,19 @@ export const DividendActualsSection: React.FC = () => {
       (sum, stock) => sum + (Number(dividendActuals[stock.id]?.[monthKey]) || 0), 0,
     ) * 100) / 100,
   })), [months, dividendStocks, dividendActuals]);
+
+  // 月額の積み上げ棒グラフ用: 月ごとに銘柄別実績額（未入力は0）。
+  const chartData = useMemo(() => months.map(({ monthKey, label }) => {
+    const row: Record<string, string | number> = { label, monthKey };
+    let total = 0;
+    dividendStocks.forEach((stock) => {
+      const value = Number(dividendActuals[stock.id]?.[monthKey]) || 0;
+      row[stock.id] = Math.round(value * 100) / 100;
+      total += value;
+    });
+    row.total = Math.round(total * 100) / 100;
+    return row;
+  }), [months, dividendStocks, dividendActuals]);
 
   const snapshotRows = useMemo(
     () => (Object.values(monthlySnapshots) as MonthlySnapshot[]).sort((a, b) => a.monthKey.localeCompare(b.monthKey)),
@@ -107,14 +127,51 @@ export const DividendActualsSection: React.FC = () => {
         </table>
       </div>
 
-      <div className="mt-4 h-[220px]">
+      <div className="mt-4 h-[260px]">
         <ResponsiveContainer width="100%" height="100%">
-          <BarChart data={monthlyTotals}>
+          <BarChart data={chartData}>
             <CartesianGrid strokeDasharray="3 3" opacity={0.25} />
             <XAxis dataKey="label" tick={{ fontSize: 11 }} />
             <YAxis tick={{ fontSize: 11 }} unit="万" />
-            <Tooltip formatter={(value: any) => [`${Number(value).toFixed(1)}万円`, '配当実績']} />
-            <Bar dataKey="total" fill="#0071e3" />
+            <Tooltip
+              content={({ active, payload, label }: any) => {
+                if (!active || !payload?.length) return null;
+                const rows = payload.filter((entry: any) => Number(entry.value) > 0);
+                const total = Number(payload[0]?.payload?.total) || 0;
+                return (
+                  <div className={`border ${border} px-3 py-2 text-xs ${isDark ? 'bg-[#1c1c1e]' : 'bg-white'}`}>
+                    <div className="font-semibold mb-1">{label} 配当実績</div>
+                    {rows.length === 0 && <div className={muted}>入力なし</div>}
+                    {rows.map((entry: any) => (
+                      <div key={entry.dataKey} className="flex items-center justify-between gap-4">
+                        <span>
+                          <span
+                            className="inline-block w-2 h-2 mr-1"
+                            style={{ backgroundColor: entry.fill || entry.color }}
+                          />
+                          {entry.name}
+                        </span>
+                        <span>{Number(entry.value).toFixed(1)}万円</span>
+                      </div>
+                    ))}
+                    <div className={`flex items-center justify-between gap-4 font-semibold border-t ${border} mt-1 pt-1`}>
+                      <span>月合計</span>
+                      <span>{total.toFixed(1)}万円</span>
+                    </div>
+                  </div>
+                );
+              }}
+            />
+            <Legend wrapperStyle={{ fontSize: 11 }} />
+            {dividendStocks.map((stock, index) => (
+              <Bar
+                key={stock.id}
+                dataKey={stock.id}
+                name={`${stock.ticker} ${stock.name}`}
+                stackId="dividendActuals"
+                fill={STOCK_COLORS[index % STOCK_COLORS.length]}
+              />
+            ))}
           </BarChart>
         </ResponsiveContainer>
       </div>

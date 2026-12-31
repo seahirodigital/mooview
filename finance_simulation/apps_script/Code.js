@@ -4,16 +4,14 @@ const NOTIFY_URL_PROPERTY_KEY = 'FINANCE_NOTIFY_URL';
 // 正本は finance_simulation 1枚タブ。既存の他タブ（高配当方針・配当履歴等）は触らない。
 const LEDGER_SHEET_NAME = 'finance_simulation';
 const EDITABLE_SHEET_NAMES = [LEDGER_SHEET_NAME];
-// finance_simulationタブの固定レイアウト（行は1始まり）。
+// finance_simulationタブのレイアウト（行は1始まり）。
 // 1:タイトル 2:メタ(revision/更新日時) 3:空行
-// 資産: 見出し4 / 列見出し5 / データ6-205
-// 配当銘柄: 見出し207 / 列見出し208 / データ209-308
-// 家計CFの月次表: 見出し310 / 列見出し311 / データ312-511
-//   アプリ資産管理タブの「家計CFの月次表」と同一構成（区分/項目名 × 月列）。
-// 配当実績: 見出し513 / 列見出し514(A=銘柄,B以降=YYYY-MM,右端=同期用ID) / データ515-614
-// 月末固定: 見出し616 / 列見出し617 / データ618-717
-// 月次計画JSON: 見出し719 / A720にJSON
-// 設定JSON: 見出し722 / A723にJSON
+// 以降は実データ件数に応じた動的配置: 各セクションは
+// 見出し / 列見出し / データ行（件数分）/ 空行1行 の順に詰めて並ぶ。
+// 読み戻しはA列の見出し【…】を検索してセクション位置を特定するため、
+// 旧固定レイアウト（資産6-205、配当209-308、CF312-511、配当実績515-614、
+// 月末固定618-717、JSON720/723、および更に旧い配当実績415-・月末固定518-・
+// JSON620/623）もそのまま読める。家計CFの月次表はアプリ資産管理タブと同一構成。
 // 列見出し・列順・表示名はVercelアプリ画面（資産管理／配当タブ）と同一。
 // アプリに無い同期用項目は右端に寄せる。
 const ASSET_CATEGORY_LABELS = {
@@ -79,6 +77,44 @@ function dividendNet_(d) {
   return { netYield: round(netYield, 2), monthlyNet: round(monthlyNet, 1), annualNet: round(annualNet, 1) };
 }
 
+
+// 壊れた収支項目のガード。旧レイアウトの配当実績セクションを月次表範囲として
+// 誤読すると、月見出しセル（日付化した"2026-01"等）が項目名になり、
+// 日付セルのタイムスタンプ（例:1772352000000）が金額として混入する。
+// 項目名が日付文字列・金額が異常に大きい・既定名だけの空行は項目にしない。
+const CASHFLOW_AMOUNT_LIMIT = 100000; // 万円。これを超える月額は誤読とみなす
+function isDateLikeName_(name) {
+  if (name instanceof Date) return true;
+  const text = String(name === null || name === undefined ? '' : name).trim();
+  if (!text) return false;
+  if (/^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}\s+\d{4}/.test(text)) return true;
+  if (/GMT[+-]\d{4}/.test(text) && /\d{4}/.test(text)) return true;
+  if (/^\d{4}-\d{2}(-\d{2})?$/.test(text)) return true;
+  return false;
+}
+function isCorruptCashflowItem_(item, defaultName) {
+  if (!item || typeof item !== 'object') return true;
+  if (isDateLikeName_(item.name)) return true;
+  if (Math.abs(number_(item.amount)) > CASHFLOW_AMOUNT_LIMIT) return true;
+  const name = String(item.name || '').trim();
+  if ((name === defaultName || name === '支出' || name === '収入') && number_(item.amount) === 0) return true;
+  if (!name && number_(item.amount) === 0) return true;
+  return false;
+}
+function sanitizeCashflow_(items, defaultName) {
+  return (Array.isArray(items) ? items : []).filter(function (item) {
+    return !isCorruptCashflowItem_(item, defaultName);
+  });
+}
+/** 月セル値として妥当か（空・異常値・日付は不可）。 */
+function isSaneMonthValue_(value) {
+  if (value === '' || value === null || value === undefined) return false;
+  if (value instanceof Date) return false;
+  const num = Number(value);
+  return isFinite(num) && Math.abs(num) <= CASHFLOW_AMOUNT_LIMIT;
+}
+
+// 旧固定レイアウトの行位置。見出し検索で見つからない場合のフォールバック用。
 const LEDGER_LAYOUT = {
   assets: { titleRow: 4, headerRow: 5, firstRow: 6, lastRow: 205,
     headers: ['順序', '区分', '資産名称', 'ティッカー', '口座 / 機関', '保有枚数/口数', '平均取得単価', '現在値', '現在評価額 (万円)', '構成比', '想定利回り', '支払月', '支払日', '備考', '同期用ID', '同期用連携ID'] },
@@ -270,13 +306,15 @@ function writeLedgerSheet_(spreadsheet, state) {
   sheet.getRange(2, 2).setValue(revisionOf_(state));
   sheet.getRange(1, 1, 1, 1).setFontWeight('bold').setFontSize(13);
   const totalAmount = state.assets.reduce(function (sum, a) { return sum + number_(a.amount); }, 0);
-  writeLedgerSection_(sheet, L.assets, '【資産管理】', state.assets.map(function (a, index) {
+  // 実データ件数で詰める動的配置。cursorは次のセクション見出し行。
+  let cursor = 4;
+  cursor = writeLedgerSection_(sheet, cursor, L.assets.headers, '【資産管理】', state.assets.map(function (a, index) {
     return [index + 1, assetCategoryLabel_(state, a.category), a.name, a.ticker || '', a.institution || '',
       a.shares, a.averageCost, a.currentPrice, a.amount,
       totalAmount > 0 ? Math.round(number_(a.amount) / totalAmount * 1000) / 10 + '%' : '',
       a.estimatedYield, (a.payoutMonths || []).join(','), a.payoutDay, a.note || '', a.id, a.linkedDividendId || ''];
   }));
-  writeLedgerSection_(sheet, L.dividends, '【配当】保有高配当銘柄一覧', state.dividendStocks.map(function (d) {
+  cursor = writeLedgerSection_(sheet, cursor, L.dividends.headers, '【配当】保有高配当銘柄一覧', state.dividendStocks.map(function (d) {
     const net = dividendNet_(d);
     const frequencyLabel = d.frequency === 'custom' && d.customFrequencyLabel
       ? d.customFrequencyLabel + ' (' + (d.payoutMonths || []).join('/') + '月)'
@@ -288,9 +326,9 @@ function writeLedgerSheet_(spreadsheet, state) {
       d.usTaxRate, d.jpTaxRate, (d.payoutMonths || []).join(','), d.manualMonthlyDividend,
       d.note || '', d.id, d.linkedAssetId || '', d.customFrequencyLabel || ''];
   }));
-  writeMonthlyMatrix_(sheet, state);
+  cursor = writeMonthlyMatrix_(sheet, state, cursor);
   const months = actualMonths_(state);
-  const actualLayout = Object.assign({}, L.actuals, { headers: ['銘柄'].concat(months).concat(['同期用ID']) });
+  const actualHeaders = ['銘柄'].concat(months).concat(['同期用ID']);
   const actualRows = state.dividendStocks.map(function (d) {
     const byMonth = state.dividendActuals[d.id] || {};
     return [(d.ticker || '') + ' ' + (d.name || '')].concat(months.map(function (m) {
@@ -304,7 +342,7 @@ function writeLedgerSheet_(spreadsheet, state) {
     }, 0);
     return Math.round(total * 100) / 100;
   })).concat(['row_dividend_actual_total']));
-  writeLedgerSection_(sheet, actualLayout, '【配当実績（手入力・万円）】', actualRows);
+  cursor = writeLedgerSection_(sheet, cursor, actualHeaders, '【配当実績（手入力・万円）】', actualRows);
   const snapshotRows = Object.keys(state.monthlySnapshots).sort().map(function (monthKey) {
     const snap = state.monthlySnapshots[monthKey] || {};
     const totals = snap.categoryTotals || {};
@@ -312,15 +350,16 @@ function writeLedgerSheet_(spreadsheet, state) {
       totals.illiquid_other, snap.netWorth, snap.dividendActualTotal, snap.frozenAt || '',
       snap.incomeTotal, snap.expenseTotal, JSON.stringify(totals)];
   });
-  writeLedgerSection_(sheet, L.snapshots, '【月末固定値（過去月・振り返り用）】', snapshotRows);
-  sheet.getRange(L.planJsonRow - 1, 1).setValue('【月次計画JSON】').setFontWeight('bold');
-  sheet.getRange(L.planJsonRow, 1).setValue(JSON.stringify({
+  cursor = writeLedgerSection_(sheet, cursor, L.snapshots.headers, '【月末固定値（過去月・振り返り用）】', snapshotRows);
+  sheet.getRange(cursor, 1).setValue('【月次計画JSON】').setFontWeight('bold');
+  sheet.getRange(cursor + 1, 1).setValue(JSON.stringify({
     timelineColumns: state.timelineColumns,
     monthlyOverrides: state.monthlyOverrides,
     sicknessSchedule: state.sicknessSchedule,
   }));
-  sheet.getRange(L.settingsJsonRow - 1, 1).setValue('【設定JSON】').setFontWeight('bold');
-  sheet.getRange(L.settingsJsonRow, 1).setValue(JSON.stringify({
+  cursor += 3; // 見出し・JSON・空行
+  sheet.getRange(cursor, 1).setValue('【設定JSON】').setFontWeight('bold');
+  sheet.getRange(cursor + 1, 1).setValue(JSON.stringify({
     simulationConfig: state.simulationConfig,
     customDividendFrequencies: state.customDividendFrequencies,
     customAssetCategories: state.customAssetCategories,
@@ -335,30 +374,75 @@ function writeLedgerSheet_(spreadsheet, state) {
   sheet.setColumnWidth(3, 220);
 }
 
-function writeLedgerSection_(sheet, layout, title, rows) {
-  sheet.getRange(layout.titleRow, 1).setValue(title).setFontWeight('bold').setFontSize(12).setBackground('#dbeafe');
-  sheet.getRange(layout.headerRow, 1, 1, layout.headers.length).setValues([layout.headers])
+/** セクションをtitleRowから書く。戻り値は次のセクション見出し行（空行1行を挟む）。 */
+function writeLedgerSection_(sheet, titleRow, headers, title, rows) {
+  sheet.getRange(titleRow, 1).setValue(title).setFontWeight('bold').setFontSize(12).setBackground('#dbeafe');
+  sheet.getRange(titleRow + 1, 1, 1, headers.length).setValues([headers])
     .setFontWeight('bold').setBackground('#eff6ff');
-  const capacity = layout.lastRow - layout.firstRow + 1;
-  const limited = rows.slice(0, capacity);
-  if (!limited.length) return;
-  const values = limited.map(function (row) {
-    return layout.headers.map(function (_, index) {
-      const value = row[index];
-      return value === undefined || value === null ? '' : value;
+  if (rows.length) {
+    const values = rows.map(function (row) {
+      return headers.map(function (_, index) {
+        const value = row[index];
+        return value === undefined || value === null ? '' : value;
+      });
     });
-  });
-  sheet.getRange(layout.firstRow, 1, values.length, layout.headers.length).setValues(values);
+    sheet.getRange(titleRow + 2, 1, values.length, headers.length).setValues(values);
+  }
+  return titleRow + 2 + rows.length + 1;
 }
 
-function readLedgerSection_(sheet, layout) {
-  const count = layout.lastRow - layout.firstRow + 1;
-  const width = sheet.getLastColumn();
-  if (!width) return { headers: [], rows: [] };
-  const headers = sheet.getRange(layout.headerRow, 1, 1, width).getValues()[0].map(String);
-  const values = sheet.getRange(layout.firstRow, 1, count, width).getValues();
-  const rows = values.filter(function (row) {
-    return row.some(function (value) { return value !== ''; });
+const LEDGER_SECTION_TITLES = [
+  ['actuals', '【配当実績'],
+  ['assets', '【資産管理】'],
+  ['dividends', '【配当】'],
+  ['monthly', '【家計CFの月次表】'],
+  ['snapshots', '【月末固定値'],
+  ['planJson', '【月次計画JSON】'],
+  ['settingsJson', '【設定JSON】'],
+];
+
+/** A列の見出し【…】を検索し、各セクションの見出し行（1始まり）を特定する。 */
+function locateLedgerSections_(grid) {
+  const found = {};
+  grid.forEach(function (row, index) {
+    const text = String(row && row[0] !== null && row[0] !== undefined ? row[0] : '').trim();
+    if (text.indexOf('【') !== 0) return;
+    LEDGER_SECTION_TITLES.forEach(function (entry) {
+      if (found[entry[0]] === undefined && text.indexOf(entry[1]) === 0) found[entry[0]] = index + 1;
+    });
+  });
+  return found;
+}
+
+/** 見出しセルを文字列化する。日付化した月見出し（2026-01等）はYYYY-MMに戻す。 */
+function headerText_(value) {
+  if (value instanceof Date) {
+    return value.getFullYear() + '-' + ('0' + (value.getMonth() + 1)).slice(-2);
+  }
+  return String(value === null || value === undefined ? '' : value);
+}
+
+/**
+ * gridからセクションを読む。見出し行が分かれば次の見出し行の手前まで、
+ * 分からなければ旧固定レイアウトの範囲（fallback）を読む。
+ */
+function readLedgerSection_(grid, sections, key, fallback) {
+  const titleRow = sections[key];
+  let headerRow; let firstRow; let lastRow;
+  if (titleRow) {
+    headerRow = titleRow + 1;
+    firstRow = titleRow + 2;
+    const nextTitles = Object.keys(sections).map(function (k) { return sections[k]; })
+      .filter(function (row) { return row > titleRow; });
+    lastRow = nextTitles.length ? Math.min.apply(null, nextTitles) - 1 : grid.length;
+  } else if (fallback) {
+    headerRow = fallback.headerRow; firstRow = fallback.firstRow; lastRow = fallback.lastRow;
+  } else {
+    return { headers: [], rows: [] };
+  }
+  const headers = (grid[headerRow - 1] || []).map(headerText_);
+  const rows = grid.slice(firstRow - 1, Math.min(lastRow, grid.length)).filter(function (row) {
+    return row.some(function (value) { return value !== '' && value !== null && value !== undefined; });
   });
   return { headers: headers, rows: rows };
 }
@@ -582,48 +666,54 @@ function monthlyMatrixRows_(state) {
 
 const MONTHLY_SYNC_HEADERS = ['同期用ID', '同期用分類', '同期用基準月額 (万円)', '同期用繰り返し', '同期用備考'];
 
-function writeMonthlyMatrix_(sheet, state) {
-  const layout = LEDGER_LAYOUT.monthly;
+function writeMonthlyMatrix_(sheet, state, titleRow) {
   const matrix = monthlyMatrixRows_(state);
   const headers = [labelFor_(state, 'header_category', '区分'), labelFor_(state, 'header_name', '項目名')]
     .concat(matrix.columns.map(function (column) {
       return labelFor_(state, 'header_month_' + column.id, column.label);
     }))
     .concat(MONTHLY_SYNC_HEADERS);
-  sheet.getRange(layout.titleRow, 1).setValue('【家計CFの月次表】').setFontWeight('bold').setFontSize(12).setBackground('#dbeafe');
-  sheet.getRange(layout.headerRow, 1, 1, headers.length).setValues([headers])
+  sheet.getRange(titleRow, 1).setValue('【家計CFの月次表】').setFontWeight('bold').setFontSize(12).setBackground('#dbeafe');
+  sheet.getRange(titleRow + 1, 1, 1, headers.length).setValues([headers])
     .setFontWeight('bold').setBackground('#eff6ff');
-  const capacity = layout.lastRow - layout.firstRow + 1;
-  const rows = matrix.rows.slice(0, capacity).map(function (row) {
+  const rows = matrix.rows.map(function (row) {
     return [row.category, row.name].concat(row.values)
       .concat([row.syncId || '', row.syncCategory || '',
         row.base === undefined ? '' : row.base, row.recurring || '', row.note || '']);
   });
   if (rows.length) {
-    sheet.getRange(layout.firstRow, 1, rows.length, headers.length).setValues(rows);
+    sheet.getRange(titleRow + 2, 1, rows.length, headers.length).setValues(rows);
   }
   for (let index = 0; index < matrix.columns.length; index += 1) {
     sheet.setColumnWidth(3 + index, 78);
   }
+  return titleRow + 2 + rows.length + 1;
 }
 
 /**
  * 家計CFの月次表を読み戻す。新レイアウト（区分/項目名×月列）と
  * 旧レイアウト（収支/項目名/分類/月額の項目リスト）の両方を受ける。
  */
-function readMonthlyMatrix_(sheet, result) {
-  const layout = LEDGER_LAYOUT.monthly;
-  const width = sheet.getLastColumn();
-  if (!width) return;
-  const headers = sheet.getRange(layout.headerRow, 1, 1, width).getValues()[0].map(String);
-  const count = layout.lastRow - layout.firstRow + 1;
-  const values = sheet.getRange(layout.firstRow, 1, count, width).getValues()
-    .filter(function (row) { return row.some(function (value) { return value !== ''; }); });
+function readMonthlyMatrix_(grid, sections, result) {
+  const section = readLedgerSection_(grid, sections, 'monthly', LEDGER_LAYOUT.monthly);
+  const headers = section.headers;
+  const values = section.rows;
   if (!values.length) return;
 
   if (headers[0] === '収支') {
     // 旧レイアウト互換
-    const items = values.map(function (row) {
+    const items = values.filter(function (row) {
+      // 他セクションの見出し行・日付化した月見出し行・既定名だけの空行は項目にしない。
+      if (String(row[0] || '').trim().indexOf('【') === 0) return false;
+      const legacyKeys = !row[7] && (row[0] === 'income' || row[0] === 'expense');
+      const name = legacyKeys ? row[2] : row[1];
+      const amount = legacyKeys ? row[4] : row[3];
+      if (isDateLikeName_(name)) return false;
+      if (!isSaneMonthValue_(amount) && amount !== '' && amount !== null && amount !== undefined) return false;
+      const nameText = String(name || '').trim();
+      if ((!nameText || nameText === '支出' || nameText === '収入') && number_(amount) === 0) return false;
+      return true;
+    }).map(function (row) {
       if (!row[7] && (row[0] === 'income' || row[0] === 'expense')) {
         return { type: row[0], id: row[1], name: row[2], category: keyOfLabel_(CASHFLOW_CATEGORY_LABELS, row[3]),
           amount: row[4], isRecurring: row[5], note: row[6] };
@@ -632,8 +722,8 @@ function readMonthlyMatrix_(sheet, result) {
         name: row[1], category: keyOfLabel_(CASHFLOW_CATEGORY_LABELS, row[2]), amount: row[3],
         note: row[5], isRecurring: String(row[6]).trim() === '単発' ? 'false' : 'true', id: row[7] };
     });
-    result.incomes = items.filter(function (row) { return row.type === 'income'; }).map(incomeFromRow_);
-    result.expenses = items.filter(function (row) { return row.type === 'expense'; }).map(expenseFromRow_);
+    result.incomes = sanitizeCashflow_(items.filter(function (row) { return row.type === 'income'; }).map(incomeFromRow_), '収入');
+    result.expenses = sanitizeCashflow_(items.filter(function (row) { return row.type === 'expense'; }).map(expenseFromRow_), '支出');
     return;
   }
 
@@ -644,7 +734,7 @@ function readMonthlyMatrix_(sheet, result) {
   const overrides = result.monthlyOverrides || (result.monthlyOverrides = {});
   const seenIncomeIds = {};
   const seenExpenseIds = {};
-  let section = '';
+  let cfSection = '';
   let sawItemRow = false;
 
   const applyMonthCells = function (rowId, row) {
@@ -652,7 +742,7 @@ function readMonthlyMatrix_(sheet, result) {
     for (let index = 0; index < monthCount; index += 1) {
       const column = columns[index];
       const value = row[2 + index];
-      if (value === '' || value === null || value === undefined) delete next[column.id];
+      if (!isSaneMonthValue_(value)) delete next[column.id];
       else next[column.id] = number_(value);
     }
     overrides[rowId] = next;
@@ -662,17 +752,26 @@ function readMonthlyMatrix_(sheet, result) {
     const category = String(row[0] || '').trim();
     const name = String(row[1] || '').trim();
     const syncId = String(row[syncIdIndex] || '').trim();
-    if (syncId === 'sec_income') { section = 'income'; return; }
-    if (syncId === 'sec_expense') { section = 'expense'; return; }
+    if (syncId === 'sec_income') { cfSection = 'income'; return; }
+    if (syncId === 'sec_expense') { cfSection = 'expense'; return; }
     if (['prog_total_net_worth', 'row_income_total', 'row_expense_total', 'row_surplus'].indexOf(syncId) >= 0) return;
     if (syncId.indexOf('prog_') === 0) { applyMonthCells(syncId, row); return; }
     if (!name && !syncId) return;
+    // 他セクションの見出し・日付化した月見出し・既定名だけの空行・異常金額は項目にしない。
+    if (category.indexOf('【') === 0 || name.indexOf('【') === 0) return;
+    if (isDateLikeName_(row[1])) return;
+    const baseCell = row[syncIdIndex + 2];
+    const monthCells = row.slice(2, 2 + monthCount);
+    if (baseCell !== '' && baseCell !== null && baseCell !== undefined && !isSaneMonthValue_(baseCell)) return;
+    if ((name === '支出' || name === '収入' || !name)
+      && number_(baseCell) === 0
+      && !monthCells.some(function (value) { return isSaneMonthValue_(value) && number_(value) !== 0; })) return;
 
     let kind = '';
     if (result.incomes.some(function (item) { return item.id === syncId; })) kind = 'income';
     else if (result.expenses.some(function (item) { return item.id === syncId; })) kind = 'expense';
-    else if (category === '収入' || section === 'income') kind = 'income';
-    else if (category === '支出' || section === 'expense') kind = 'expense';
+    else if (category === '収入' || cfSection === 'income') kind = 'income';
+    else if (category === '支出' || cfSection === 'expense') kind = 'expense';
     if (!kind) return;
     sawItemRow = true;
 
@@ -717,11 +816,16 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
   const hasLedger = sheet && String(sheet.getRange(1, 1).getValue() || '').indexOf('finance_simulation') === 0;
   if (!hasLedger) return refreshFromLegacySheets_(spreadsheet, result);
   const L = LEDGER_LAYOUT;
+  const lastRow = sheet.getLastRow();
+  const lastColumn = sheet.getLastColumn();
+  const grid = lastRow && lastColumn
+    ? sheet.getRange(1, 1, lastRow, lastColumn).getValues() : [];
+  const sections = locateLedgerSections_(grid);
   // 月次計画・設定JSONを先に読み、可視表の編集をその上へ重ねる。
-  const plan = readLedgerJson_(sheet, L.planJsonRow) || readLedgerJson_(sheet, 620);
-  const settings = readLedgerJson_(sheet, L.settingsJsonRow) || readLedgerJson_(sheet, 623);
+  const plan = readLedgerJson_(grid, sections, 'planJson') || readLedgerJson_(grid, null, 720) || readLedgerJson_(grid, null, 620);
+  const settings = readLedgerJson_(grid, sections, 'settingsJson') || readLedgerJson_(grid, null, 723) || readLedgerJson_(grid, null, 623);
   Object.assign(result, plan || {}, settings || {});
-  const assets = readLedgerSection_(sheet, L.assets).rows;
+  const assets = readLedgerSection_(grid, sections, 'assets', L.assets).rows;
   if (assets.length) {
     result.assets = assets.map(function (row) {
       // 旧レイアウト（A=id）互換: 同期用ID列が空でA列が数値でない場合は旧形式とみなす
@@ -740,7 +844,7 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
       });
     });
   }
-  const dividends = readLedgerSection_(sheet, L.dividends).rows;
+  const dividends = readLedgerSection_(grid, sections, 'dividends', L.dividends).rows;
   if (dividends.length) {
     result.dividendStocks = dividends.map(function (row) {
       if (!row[18] && row[3] && MARKET_LABELS[String(row[3]).trim()]) {
@@ -773,10 +877,10 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
       });
     });
   }
-  readMonthlyMatrix_(sheet, result);
-  let actuals = readLedgerSection_(sheet, L.actuals);
-  if (!actuals.rows.length) {
-    actuals = readLedgerSection_(sheet, { headerRow: 414, firstRow: 415, lastRow: 514 });
+  readMonthlyMatrix_(grid, sections, result);
+  let actuals = readLedgerSection_(grid, sections, 'actuals', L.actuals);
+  if (!actuals.rows.length && !sections.actuals) {
+    actuals = readLedgerSection_(grid, {}, 'actuals', { headerRow: 414, firstRow: 415, lastRow: 514 });
   }
   if (actuals.rows.length) {
     const idIndex = actuals.headers.indexOf('同期用ID');
@@ -791,7 +895,7 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
       const byMonth = {};
       months.forEach(function (monthKey, index) {
         const value = row[index + monthStart];
-        if (/^\d{4}-\d{2}$/.test(String(monthKey)) && value !== '' && value !== null && value !== undefined) {
+        if (/^\d{4}-\d{2}$/.test(String(monthKey)) && isSaneMonthValue_(value)) {
           byMonth[monthKey] = number_(value);
         }
       });
@@ -802,9 +906,9 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
     });
     result.dividendActuals = nextActuals;
   }
-  let snapshots = readLedgerSection_(sheet, L.snapshots).rows;
-  if (!snapshots.length) {
-    snapshots = readLedgerSection_(sheet, { headerRow: 517, firstRow: 518, lastRow: 617 }).rows;
+  let snapshots = readLedgerSection_(grid, sections, 'snapshots', L.snapshots).rows;
+  if (!snapshots.length && !sections.snapshots) {
+    snapshots = readLedgerSection_(grid, {}, 'snapshots', { headerRow: 517, firstRow: 518, lastRow: 617 }).rows;
   }
   snapshots.forEach(function (row) {
     const monthKey = String(row[0] || '');
@@ -825,8 +929,10 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
   return normalizeState_(result);
 }
 
-function readLedgerJson_(sheet, row) {
-  const value = sheet.getRange(row, 1).getValue();
+function readLedgerJson_(grid, sections, keyOrRow) {
+  const row = typeof keyOrRow === 'number' ? keyOrRow
+    : sections && sections[keyOrRow] ? sections[keyOrRow] + 1 : 0;
+  const value = row && grid[row - 1] ? grid[row - 1][0] : '';
   if (!value) return null;
   try { return JSON.parse(value); } catch (_) { return null; }
 }
@@ -867,8 +973,8 @@ function refreshFromLegacySheets_(spreadsheet, baseState) {
   if (assets.length) result.assets = assets.map(assetFromRow_);
   if (dividends.length) result.dividendStocks = dividends.map(dividendFromRow_);
   if (cashflow.length) {
-    result.incomes = cashflow.filter(function (row) { return row.type === 'income'; }).map(incomeFromRow_);
-    result.expenses = cashflow.filter(function (row) { return row.type === 'expense'; }).map(expenseFromRow_);
+    result.incomes = sanitizeCashflow_(cashflow.filter(function (row) { return row.type === 'income'; }).map(incomeFromRow_), '収入');
+    result.expenses = sanitizeCashflow_(cashflow.filter(function (row) { return row.type === 'expense'; }).map(expenseFromRow_), '支出');
   }
   const schedule = readJsonSheet_(spreadsheet, '月次計画');
   const settings = readJsonSheet_(spreadsheet, '設定');
@@ -1226,15 +1332,30 @@ function normalizeState_(state) {
       customAssetCategories.push({ id: category, label: category, color: '#5ac8fa' });
     }
   });
+  const expenses = sanitizeCashflow_(state.expenses, '支出');
+  const incomes = sanitizeCashflow_(state.incomes, '収入');
+  // 壊れた項目に紐づく月次上書き（タイムスタンプ金額等）も一緒に落とす。
+  const keepOverrideIds = {};
+  incomes.concat(expenses).forEach(function (item) { if (item.id) keepOverrideIds[item.id] = true; });
+  const monthlyOverrides = {};
+  Object.keys(state.monthlyOverrides || {}).forEach(function (rowId) {
+    if (rowId.indexOf('prog_') !== 0 && !keepOverrideIds[rowId]) return;
+    const byMonth = {};
+    Object.keys(state.monthlyOverrides[rowId] || {}).forEach(function (monthKey) {
+      const value = state.monthlyOverrides[rowId][monthKey];
+      if (isSaneMonthValue_(value)) byMonth[monthKey] = number_(value);
+    });
+    monthlyOverrides[rowId] = byMonth;
+  });
   return {
     assets: assets,
     dividendStocks: Array.isArray(state.dividendStocks) ? state.dividendStocks : [],
-    expenses: Array.isArray(state.expenses) ? state.expenses : [],
-    incomes: Array.isArray(state.incomes) ? state.incomes : [],
+    expenses: expenses,
+    incomes: incomes,
     sicknessSchedule: Array.isArray(state.sicknessSchedule) ? state.sicknessSchedule : [],
     simulationConfig: state.simulationConfig || {},
     timelineColumns: Array.isArray(state.timelineColumns) ? state.timelineColumns : [],
-    monthlyOverrides: state.monthlyOverrides || {},
+    monthlyOverrides: monthlyOverrides,
     customDividendFrequencies: Array.isArray(state.customDividendFrequencies) ? state.customDividendFrequencies : [],
     customAssetCategories: customAssetCategories,
     customLabels: state.customLabels || {},

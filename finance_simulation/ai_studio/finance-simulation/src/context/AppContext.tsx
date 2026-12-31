@@ -1928,8 +1928,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       'asset',
     );
     if (Array.isArray(data.assets) || Array.isArray(data.dividendStocks)) {
-      setAssets(reconciled.assets);
-      setDividendStocks(reconciled.dividendStocks);
+      // 全行0化ガード: リモートの評価額・投資額が一斉に0で、ローカルに
+      // 非0が残っている場合は異常としてローカル金額を保持する。
+      const guardAllZero = <T extends { id: string }>(
+        incoming: T[], local: T[], field: 'amount' | 'investedAmount',
+      ): T[] => {
+        const incomingTotal = incoming.reduce((sum, item) => sum + Math.abs(Number((item as Record<string, unknown>)[field]) || 0), 0);
+        const localTotal = local.reduce((sum, item) => sum + Math.abs(Number((item as Record<string, unknown>)[field]) || 0), 0);
+        if (!incoming.length || incomingTotal !== 0 || localTotal <= 0) return incoming;
+        const byId = new Map(local.map((item) => [item.id, item]));
+        return incoming.map((item) => {
+          const kept = byId.get(item.id) as Record<string, unknown> | undefined;
+          return kept ? { ...item, [field]: kept[field], amountIsManual: kept.amountIsManual } : item;
+        });
+      };
+      setAssets(guardAllZero(reconciled.assets, assets, 'amount'));
+      setDividendStocks(guardAllZero(reconciled.dividendStocks, dividendStocks, 'investedAmount'));
     }
     // リモート側に壊れた収支項目が残っていても取り込まない。浄化後のstateは
     // 同期基準（受信した生データ）と差分になるため、自動同期でスプシへも書き戻される。

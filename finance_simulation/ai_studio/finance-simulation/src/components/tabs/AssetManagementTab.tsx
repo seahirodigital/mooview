@@ -473,7 +473,7 @@ export const AssetManagementTab: React.FC = () => {
           // 手入力した現在評価額は株価×保有枚数で上書きしない（現在値だけ更新）。
           ...(result.target.amountIsManual
             ? { amountIsManual: true }
-            : amount !== undefined ? { amount } : {}),
+            : amount !== undefined && amount > 0 ? { amount } : {}),
         });
       });
     };

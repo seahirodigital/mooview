@@ -161,7 +161,7 @@ function doGet(event) {
     let state = refreshFromVisibleSheets_(spreadsheet, current);
     state = applyLedgerDeletion_(current, state);
     state = reconcileState_(state, 'asset');
-    if (!sameState_(current, state)) writeState_(spreadsheet, state, 'asset');
+    if (!sameState_(current, state)) state = writeState_(spreadsheet, state, 'asset');
     return response_({ ok: true, state: state, revision: revisionOf_(state), updatedAt: syncUpdatedAt_(spreadsheet), message: 'スプレッドシートから最新データを読み込みました。' });
     } finally { lock.releaseLock(); }
   } catch (error) {
@@ -437,6 +437,23 @@ function mergePreservedState_(spreadsheet, state) {
     incoming.manualCellOverrides = existing.manualCellOverrides;
   }
   // manualCellOverridesが明示的に空の場合は、計算行の手入力を消したものとして扱う。
+  // 全行0化ガード: 既存の非0評価額・投資額が一斉に0になる書き込みは異常
+  // （構成比%の読み違い等で幾何級数的に縮小した事故の再発防止）として、
+  // 既存値を保持する。個別行の0化（売却等）は従来どおり反映する。
+  const guardAllZero_ = function (items, existingItems, field) {
+    if (!items.length || !existingItems.length) return;
+    const existingTotal = existingItems.reduce(function (sum, item) { return sum + Math.abs(number_(item[field])); }, 0);
+    const incomingTotal = items.reduce(function (sum, item) { return sum + Math.abs(number_(item[field])); }, 0);
+    if (existingTotal <= 0 || incomingTotal !== 0) return;
+    const byId = {};
+    existingItems.forEach(function (item) { byId[item.id] = item; });
+    items.forEach(function (item) {
+      const kept = byId[item.id];
+      if (kept) { item[field] = kept[field]; item.amountIsManual = kept.amountIsManual; }
+    });
+  };
+  guardAllZero_(incoming.assets, existing.assets, 'amount');
+  guardAllZero_(incoming.dividendStocks, existing.dividendStocks, 'investedAmount');
   return incoming;
 }
 
@@ -685,7 +702,8 @@ function readLedgerSection_(grid, sections, key, fallback, knownHeaders, expecte
     headerRow = fallback.headerRow; firstRow = fallback.firstRow; lastRow = fallback.lastRow;
   } else {
     return { headers: [], headerMap: {}, monthCols: [], rows: [], rowNums: [], headerRow: 0,
-      get: function () { return ''; }, hasFormula: function () { return false; } };
+      get: function () { return ''; }, getPercent: function () { return ''; },
+      hasPercentFormat: function () { return false; }, hasFormula: function () { return false; } };
   }
   const headers = (grid[headerRow - 1] || []).map(function (value) { return normCellText_(value); });
   const headerMap = headerMapOf_(headers);
@@ -715,6 +733,26 @@ function readLedgerSection_(grid, sections, key, fallback, knownHeaders, expecte
       const col = headerMap[name];
       return col === undefined ? '' : row[col];
     },
+    hasPercentFormat: function (row, name) {
+      const rowNum = rowNumByRow.get(row);
+      const col = headerMap[name];
+      if (!rowNum || col === undefined) return false;
+      const format = ((grid._numberFormats || [])[rowNum - 1] || [])[col];
+      return typeof format === 'string' && format.indexOf('%') >= 0;
+    },
+    // パーセント列を%ポイント（23%→23）で読む。書式が%のセルは値が
+    // 小数（0.23）で返るため100倍する。文字列「23%」も23として読む。
+    getPercent: function (row, name) {
+      const col = headerMap[name];
+      if (col === undefined) return '';
+      const raw = row[col];
+      if (raw === '' || raw === null || raw === undefined) return '';
+      if (typeof raw === 'string' && raw.indexOf('%') >= 0) return number_(raw.replace('%', ''));
+      const rowNum = rowNumByRow.get(row);
+      const format = rowNum ? ((grid._numberFormats || [])[rowNum - 1] || [])[col] : '';
+      if (typeof format === 'string' && format.indexOf('%') >= 0) return number_(raw) * 100;
+      return raw;
+    },
     // セルにユーザーの計算式が入っているか（列番号または列見出し名で指定）。
     // 式の結果はgetValuesで読めるが、結果が前回値・計算値と一致していても
     // シート所有の手入力として扱う判定に使う。
@@ -736,18 +774,26 @@ function sheetGrid_(sheet, includeFormulas) {
   const grid = range.getValues();
   // 計算式の有無を値グリッドと並行して持つ。描画で式を上書きしないため。
   // 非表示のstate保存シートでは使わない（JSONは常に値で書く）。
-  if (includeFormulas) grid._formulas = range.getFormulas();
+  if (includeFormulas) {
+    grid._formulas = range.getFormulas();
+    // パーセント書式のセルは値が小数（23%→0.23）で返る。利回り等の
+    // state側の単位（%ポイント、23）と混同すると100分の1に縮小するため、
+    // 書式も並行して持ち、読み書きで変換する。
+    grid._numberFormats = range.getNumberFormats ? range.getNumberFormats() : [];
+  }
   return grid;
 }
 /** 行挿入を値グリッドと計算式グリッドの両方へ反映する。 */
 function insertGridRow_(grid, index) {
   grid.splice(index, 0, []);
   if (grid._formulas) grid._formulas.splice(index, 0, []);
+  if (grid._numberFormats) grid._numberFormats.splice(index, 0, []);
 }
 /** 列挿入を値グリッドと計算式グリッドの両方へ反映する。 */
 function insertGridColumn_(grid, index) {
   grid.forEach(function (row) { row.splice(index, 0, ''); });
   if (grid._formulas) grid._formulas.forEach(function (row) { row.splice(index, 0, ''); });
+  if (grid._numberFormats) grid._numberFormats.forEach(function (row) { row.splice(index, 0, ''); });
 }
 function lastNonEmptyRow_(grid) {
   for (let rowNum = grid.length; rowNum >= 1; rowNum -= 1) {
@@ -996,6 +1042,10 @@ function writeLedgerSection_(sheet, grid, spec) {
   });
   writeOrderValues_(sheet, grid, spec, placements, headerMap);
 }
+const PERCENT_HEADERS_ = {
+  '構成比': true, '想定利回り': true, '税引後実質': true,
+  '米国税率 (%)': true, '日本税率 (%)': true,
+};
 function writeSpecRow_(sheet, grid, spec, rowNum, headerMap, monthCols, row) {
   const monthHeaderLabels = {};
   (spec.expectedMonths || []).forEach(function (entry) { monthHeaderLabels[entry.label] = true; });
@@ -1003,7 +1053,15 @@ function writeSpecRow_(sheet, grid, spec, rowNum, headerMap, monthCols, row) {
     if (header === spec.orderHeader || monthHeaderLabels[header]) return;
     const col = headerMap[header];
     if (col === undefined) return;
-    const value = (row.cells || {})[header];
+    let value = (row.cells || {})[header];
+    // パーセント書式のセルへは小数（23%→0.23）で書く。%ポイントのまま
+    // 書くと表示が2300%になり、読み戻し単位もずれる。
+    if (PERCENT_HEADERS_[header] && value !== undefined && value !== null && value !== '') {
+      const format = ((grid._numberFormats || [])[rowNum - 1] || [])[col];
+      if (typeof format === 'string' && format.indexOf('%') >= 0) {
+        value = number_(String(value).replace('%', '')) / 100;
+      }
+    }
     setCellIfChanged_(sheet, grid, rowNum, col + 1, value === undefined ? '' : value);
   });
   // 月セルは月キーで特定した列へ書く（見出しラベルの重複に依存しない）。
@@ -1900,15 +1958,17 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
         name: name || (previous && previous.name) || '', ticker: ticker,
         institution: get('口座 / 機関'), shares: get('保有枚数/口数'), averageCost: get('平均取得単価'),
         currentPrice: get('現在値'), amount: get('現在評価額 (万円)'),
-        estimatedYield: get('想定利回り'), payoutMonths: get('支払月'), payoutDay: get('支払日'),
+        estimatedYield: assetSection.getPercent(row, '想定利回り'), payoutMonths: get('支払月'), payoutDay: get('支払日'),
         note: get('備考'),
         linkedDividendId: normCellText_(get('同期用連携ID')) || (previous && previous.linkedDividendId) || '',
         amountIsManual: amountIsManual,
         estimatedYieldIsManual: assetSection.hasFormula(row, '想定利回り')
-          || (previous && number_(get('想定利回り')) !== number_(previous.estimatedYield))
+          || (previous && number_(assetSection.getPercent(row, '想定利回り')) !== number_(previous.estimatedYield))
           ? true : !!(previous && previous.estimatedYieldIsManual),
       });
       asset._shareCell = get('構成比');
+      asset._sharePercent = assetSection.getPercent(row, '構成比');
+      asset._shareHasPercentFormat = assetSection.hasPercentFormat(row, '構成比');
       asset._orderCell = get('順序');
       asset._amountEdited = assetSection.hasFormula(row, '現在評価額 (万円)') || !!(previous
         && ((amountCell !== '' && amountCell !== null && amountCell !== undefined
@@ -1922,13 +1982,22 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
     const totalForShare = result.assets.reduce(function (sum, a) { return sum + number_(a.amount); }, 0);
     result.assets.forEach(function (asset) {
       const shareText = normCellText_(asset._shareCell).replace('%', '');
-      const shareValue = shareText === '' ? NaN : Number(shareText);
-      delete asset._shareCell;
+      let shareValue = asset._sharePercent === '' || asset._sharePercent === undefined
+        ? (shareText === '' ? NaN : Number(shareText)) : Number(asset._sharePercent);
+      const shareHasPercentFormat = asset._shareHasPercentFormat;
+      delete asset._shareCell; delete asset._sharePercent; delete asset._shareHasPercentFormat;
       const amountEdited = asset._amountEdited;
       delete asset._amountEdited;
       if (!isFinite(shareValue) || shareValue < 0 || shareValue >= 100 || amountEdited) return;
       const computedShare = totalForShare > 0
         ? Math.round(number_(asset.amount) / totalForShare * 1000) / 10 : 0;
+      // 描画した「70.2%」はシート側で小数0.702に変換されて返る。書式情報が
+      // 取れない場合も、計算構成比に近い解釈（%ポイント／小数）を採用する。
+      // これを怠ると構成比0.702%と誤読して評価額を繰り返し縮小させ、全行0になる。
+      if (!shareHasPercentFormat && shareValue > 0 && shareValue <= 1
+        && Math.abs(shareValue * 100 - computedShare) < Math.abs(shareValue - computedShare)) {
+        shareValue = shareValue * 100;
+      }
       if (Math.abs(shareValue - computedShare) <= 0.05) return;
       const others = totalForShare - number_(asset.amount);
       asset.amount = Math.round(others * shareValue / (100 - shareValue) * 10) / 10;
@@ -2004,16 +2073,17 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
         market: keyOfLabel_(MARKET_LABELS, marketName),
         payoutDay: dayMatch ? Number(dayMatch[1]) : '', frequency: frequency,
         customFrequencyLabel: customFrequencyLabel, investedAmount: get('投資額 (万円)'),
-        estimatedYield: get('想定利回り'),
+        estimatedYield: dividendSection.getPercent(row, '想定利回り'),
         excludeFromPortfolio: ['除外', 'true', 'TRUE', 'ON', 'はい'].indexOf(normCellText_(get('ポートフォリオ除外'))) >= 0,
         shares: get('保有枚数/口数'), averageCost: get('平均取得単価'), currentPrice: get('現在値'),
-        usTaxRate: get('米国税率 (%)'), jpTaxRate: get('日本税率 (%)'),
+        usTaxRate: dividendSection.getPercent(row, '米国税率 (%)'),
+        jpTaxRate: dividendSection.getPercent(row, '日本税率 (%)'),
         payoutMonths: get('支払月'), manualMonthlyDividend: get('手入力月額 (万円)'),
         note: get('備考'),
         linkedAssetId: normCellText_(get('同期用連携ID')) || (previous && previous.linkedAssetId) || '',
         amountIsManual: divAmountIsManual,
         estimatedYieldIsManual: dividendSection.hasFormula(row, '想定利回り')
-          || (previous && number_(get('想定利回り')) !== number_(previous.estimatedYield))
+          || (previous && number_(dividendSection.getPercent(row, '想定利回り')) !== number_(previous.estimatedYield))
           ? true : !!(previous && previous.estimatedYieldIsManual),
       });
       // 計算列（税引後実質・月平均手取り・年額手取り）を書き換えたら連動させる。
@@ -2028,7 +2098,7 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
         const net = dividendNet_(stock);
         const monthlyCell = get('月平均手取り');
         const annualCell = get('年額手取り');
-        const netYieldCell = get('税引後実質');
+        const netYieldCell = dividendSection.getPercent(row, '税引後実質');
         // 計算列に式があれば、計算値と一致していても結果を手入力として保持する。
         if (monthlyCell !== '' && monthlyCell !== null && monthlyCell !== undefined
           && (dividendSection.hasFormula(row, '月平均手取り')

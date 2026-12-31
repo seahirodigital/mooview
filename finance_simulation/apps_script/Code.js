@@ -1218,13 +1218,14 @@ function readMonthlyMatrix_(grid, sections, result) {
   let cfSection = '';
   let sawItemRow = false;
 
-  // 月列は月見出しで対応付ける。列が消えた月は既存の上書き値を保持する。
+  // 月列は月見出しで対応付ける。マージ方式: 列が消えた月だけでなく、
+  // 空セルでも既存の上書き値を保持する（描画漏れ・部分読みで消さない。
+  // 明示的に消したい場合は0を入力する）。
   const applyMonthCells = function (rowId, row) {
     const next = Object.assign({}, overrides[rowId] || {});
     section.monthCols.forEach(function (entry) {
       const value = row[entry.col];
-      if (!isSaneMonthValue_(value)) delete next[entry.key];
-      else next[entry.key] = number_(value);
+      if (isSaneMonthValue_(value)) next[entry.key] = number_(value);
     });
     overrides[rowId] = next;
   };
@@ -1297,8 +1298,11 @@ function readMonthlyMatrix_(grid, sections, result) {
   });
 
   // シートで削除された収入・支出行はstateからも削除する。
-  if (sawItemRow) {
+  // ただし片方の区分しか読めていない部分読みでは、もう片方を全削除しない。
+  if (sawItemRow && Object.keys(seenIncomeIds).length) {
     result.incomes = result.incomes.filter(function (item) { return seenIncomeIds[item.id]; });
+  }
+  if (sawItemRow && Object.keys(seenExpenseIds).length) {
     result.expenses = result.expenses.filter(function (item) { return seenExpenseIds[item.id]; });
   }
 }
@@ -1323,10 +1327,34 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
   // 無ければ非表示シートのstate（baseState）が正本。可視表の編集を上へ重ねる。
   const plan = readLedgerJson_(grid, sections, 'planJson') || readLedgerJson_(grid, null, 720) || readLedgerJson_(grid, null, 620);
   const settings = readLedgerJson_(grid, sections, 'settingsJson') || readLedgerJson_(grid, null, 723) || readLedgerJson_(grid, null, 623);
+  // 旧JSONは移行互換用。配当実績・月末固定は非表示シートのstateが正本で、
+  // 旧JSON側の古い値（空含む）で上書きして消してはならない。
+  const baseActuals = result.dividendActuals;
+  const baseSnapshots = result.monthlySnapshots;
+  const baseOverrides = result.monthlyOverrides;
+  const baseTimeline = result.timelineColumns;
+  [plan, settings].forEach(function (json) {
+    if (!json) return;
+    delete json.dividendActuals;
+    delete json.monthlySnapshots;
+  });
   Object.assign(result, plan || {}, settings || {});
+  result.dividendActuals = baseActuals;
+  result.monthlySnapshots = baseSnapshots;
+  // 月次上書き・月列も既存stateを優先し、旧JSONは不足分だけ補う。
+  if (baseTimeline && baseTimeline.length) result.timelineColumns = baseTimeline;
+  const mergedOverrides = {};
+  Object.keys(result.monthlyOverrides || {}).forEach(function (rowId) {
+    mergedOverrides[rowId] = Object.assign({}, result.monthlyOverrides[rowId]);
+  });
+  Object.keys(baseOverrides || {}).forEach(function (rowId) {
+    mergedOverrides[rowId] = Object.assign({}, mergedOverrides[rowId] || {}, baseOverrides[rowId]);
+  });
+  result.monthlyOverrides = mergedOverrides;
 
   const assetSection = readLedgerSection_(grid, sections, 'assets', L.assets);
-  if (assetSection.rows.length) {
+  // 見出し行を特定できない部分読みでは既存資産を丸ごと置き換えない。
+  if (assetSection.rows.length && assetSection.headerMap['資産名称'] !== undefined) {
     const previousAssets = result.assets.slice();
     const usedAssetIds = {};
     result.assets = assetSection.rows.filter(function (row) {
@@ -1357,7 +1385,8 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
     });
   }
   const dividendSection = readLedgerSection_(grid, sections, 'dividends', L.dividends);
-  if (dividendSection.rows.length) {
+  if (dividendSection.rows.length
+    && (dividendSection.headerMap['銘柄名称'] !== undefined || dividendSection.headerMap['ティッカー'] !== undefined)) {
     const previousStocks = result.dividendStocks.slice();
     const usedStockIds = {};
     result.dividendStocks = dividendSection.rows.filter(function (row) {
@@ -1411,8 +1440,13 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
   if (!actuals.rows.length && !sections.actuals) {
     actuals = readLedgerSection_(grid, {}, 'actuals', { headerRow: 414, firstRow: 415, lastRow: 514 }, ['銘柄', '同期用ID']);
   }
-  if (actuals.rows.length) {
+  if (actuals.rows.length && actuals.monthCols.length) {
+    // マージ方式: シートに表示されていない系列・月は既存stateを保持する。
+    // 空セルも削除として扱わない（描画漏れ・部分読みで実績が消えるため）。
     const nextActuals = {};
+    Object.keys(baseActuals || {}).forEach(function (stockId) {
+      nextActuals[stockId] = Object.assign({}, baseActuals[stockId]);
+    });
     actuals.rows.forEach(function (row) {
       const label = normCellText_(actuals.get(row, '銘柄'));
       if (label === '月次合計') return;
@@ -1433,15 +1467,12 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
         stockId = stock ? stock.id : '';
       }
       if (!stockId) return;
-      const byMonth = {};
+      const byMonth = Object.assign({}, nextActuals[stockId] || {});
       actuals.monthCols.forEach(function (entry) {
         const value = row[entry.col];
         if (isSaneMonthValue_(value)) byMonth[entry.key] = number_(value);
       });
       if (Object.keys(byMonth).length) nextActuals[stockId] = byMonth;
-    });
-    Object.keys(result.dividendActuals).forEach(function (stockId) {
-      nextActuals[stockId] = Object.assign({}, result.dividendActuals[stockId], nextActuals[stockId] || {});
     });
     result.dividendActuals = nextActuals;
   }
@@ -1533,7 +1564,16 @@ function refreshFromLegacySheets_(spreadsheet, baseState) {
   }
   const schedule = readJsonSheet_(spreadsheet, '月次計画');
   const settings = readJsonSheet_(spreadsheet, '設定');
+  const baseActuals = result.dividendActuals;
+  const baseSnapshots = result.monthlySnapshots;
+  [schedule, settings].forEach(function (json) {
+    if (!json) return;
+    delete json.dividendActuals;
+    delete json.monthlySnapshots;
+  });
   Object.assign(result, schedule || {}, settings || {});
+  result.dividendActuals = baseActuals;
+  result.monthlySnapshots = baseSnapshots;
   return normalizeState_(result);
 }
 
@@ -1835,6 +1875,21 @@ function distributeCategory_(assets, category, amount) {
 function totalForCategory_(assets, category) { return Math.round(assets.filter(function (asset) { return asset.category === category; }).reduce(function (sum, asset) { return sum + number_(asset.amount); }, 0) * 10) / 10; }
 function sameState_(left, right) { return JSON.stringify(normalizeState_(left)) === JSON.stringify(normalizeState_(right)); }
 
+/** 配当実績を深くコピーし、異常値だけ落とす（参照共有による消失・汚染防止）。 */
+function sanitizeDividendActuals_(actuals) {
+  const result = {};
+  if (!actuals || typeof actuals !== 'object') return result;
+  Object.keys(actuals).forEach(function (stockId) {
+    const byMonth = {};
+    Object.keys(actuals[stockId] || {}).forEach(function (monthKey) {
+      const value = actuals[stockId][monthKey];
+      if (/^\d{4}-\d{2}$/.test(monthKey) && isSaneMonthValue_(value)) byMonth[monthKey] = number_(value);
+    });
+    result[stockId] = byMonth;
+  });
+  return result;
+}
+
 function normalizeState_(state) {
   const assets = Array.isArray(state.assets) ? state.assets : [];
   const customAssetCategories = Array.isArray(state.customAssetCategories) ? state.customAssetCategories.slice() : [];
@@ -1879,8 +1934,9 @@ function normalizeState_(state) {
       columnOrder: Array.isArray(state.assetTableLayout.columnOrder) ? state.assetTableLayout.columnOrder : [],
       columnWidths: state.assetTableLayout.columnWidths && typeof state.assetTableLayout.columnWidths === 'object' ? state.assetTableLayout.columnWidths : {},
     } : { columnOrder: [], columnWidths: {} },
-    dividendActuals: state.dividendActuals && typeof state.dividendActuals === 'object' ? state.dividendActuals : {},
-    monthlySnapshots: state.monthlySnapshots && typeof state.monthlySnapshots === 'object' ? state.monthlySnapshots : {},
+    dividendActuals: sanitizeDividendActuals_(state.dividendActuals),
+    monthlySnapshots: state.monthlySnapshots && typeof state.monthlySnapshots === 'object'
+      ? JSON.parse(JSON.stringify(state.monthlySnapshots)) : {},
     customStyles: state.customStyles && typeof state.customStyles === 'object' ? {
       cells: state.customStyles.cells && typeof state.customStyles.cells === 'object' ? state.customStyles.cells : {},
       rows: state.customStyles.rows && typeof state.customStyles.rows === 'object' ? state.customStyles.rows : {},
@@ -1961,20 +2017,52 @@ function readJsonSheet_(spreadsheet, name) {
   try { return JSON.parse(value); } catch (_) { return null; }
 }
 
+const STATE_JSON_CHUNK_SIZE = 40000; // 1セルの上限（5万文字）対策
+const STATE_JSON_CHUNK_MARKER = '__MooViewStateChunks__:';
 function saveState_(spreadsheet, state) {
   // 月次計画・設定を含むstate全体を非表示シートで保持する（可視タブに出さない）。
+  // JSONが1セルの上限を超えると保存が壊れて次回読み戻しで全消失するため、
+  // 大きい場合はA2にマーカー、A3以降へ分割して保持する。
   const sheet = getOrCreateSheet_(spreadsheet, SYNC_SHEET_NAME);
   const grid = sheetGrid_(sheet);
   setCellIfChanged_(sheet, grid, 1, 1, 'updatedAt');
   setCellIfChanged_(sheet, grid, 1, 2, new Date().toISOString());
-  setCellIfChanged_(sheet, grid, 2, 1, JSON.stringify(normalizeState_(state)));
+  const json = JSON.stringify(normalizeState_(state));
+  const chunks = [];
+  for (let i = 0; i < json.length; i += STATE_JSON_CHUNK_SIZE) {
+    chunks.push(json.slice(i, i + STATE_JSON_CHUNK_SIZE));
+  }
+  if (chunks.length <= 1) {
+    setCellIfChanged_(sheet, grid, 2, 1, json);
+  } else {
+    setCellIfChanged_(sheet, grid, 2, 1, STATE_JSON_CHUNK_MARKER + chunks.length);
+    chunks.forEach(function (chunk, index) {
+      setCellIfChanged_(sheet, grid, 3 + index, 1, chunk);
+    });
+  }
+  // 前回分割保存の残りチャンクを消す。
+  const keepRows = chunks.length <= 1 ? 2 : 2 + chunks.length;
+  for (let rowNum = keepRows + 1; rowNum <= grid.length; rowNum += 1) {
+    if ((grid[rowNum - 1] || [])[0]) setCellIfChanged_(sheet, grid, rowNum, 1, '');
+  }
   if (!sheet.isSheetHidden()) sheet.hideSheet();
 }
 
 function readState_(spreadsheet) {
   const sheet = spreadsheet.getSheetByName(SYNC_SHEET_NAME);
   if (!sheet) return normalizeState_({});
-  try { return normalizeState_(JSON.parse(sheet.getRange('A2').getValue() || '{}')); } catch (_) { return normalizeState_({}); }
+  try {
+    const head = String(sheet.getRange('A2').getValue() || '{}');
+    if (head.indexOf(STATE_JSON_CHUNK_MARKER) === 0) {
+      const count = Number(head.slice(STATE_JSON_CHUNK_MARKER.length)) || 0;
+      let json = '';
+      for (let index = 0; index < count; index += 1) {
+        json += String(sheet.getRange(3 + index, 1).getValue() || '');
+      }
+      return normalizeState_(JSON.parse(json || '{}'));
+    }
+    return normalizeState_(JSON.parse(head));
+  } catch (_) { return normalizeState_({}); }
 }
 
 function getOrCreateSheet_(spreadsheet, name) {

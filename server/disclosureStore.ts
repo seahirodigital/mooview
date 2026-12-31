@@ -9,12 +9,15 @@ import {
   type DisclosureCompany,
   type DisclosureListItem,
   type DisclosureListResponse,
+  type DisclosurePriorityAnalysis,
+  type DisclosurePriorityFilter,
   type DisclosureSettings,
+  type DisclosureSummaryProvider,
   type DisclosureSource,
   type DisclosureSourceGroup,
   type DisclosureTag,
 } from '../disclosureTypes';
-import { classifyDisclosure } from './disclosureClassification';
+import { classifyDisclosure, matchDisclosurePriorityFilters } from './disclosureClassification';
 import { resolveWorkspaceSettingsDirectory } from './workspaceSettingsStore';
 
 const DATABASE_FILE_NAME = 'disclosures.sqlite';
@@ -68,6 +71,28 @@ export interface DisclosureQuery {
   pageSize?: number | 'all';
   sourceGroups?: DisclosureSourceGroup[];
   excludeNoise?: boolean;
+}
+
+export interface MlxSummaryJob {
+  id: number;
+  disclosureId: number;
+  status: 'queued' | 'dispatched' | 'completed' | 'failed';
+  requestedAt: string;
+  dispatchedAt: string | null;
+  completedAt: string | null;
+  attemptCount: number;
+  error: string | null;
+  markdownPath: string | null;
+}
+
+export interface DisclosureReplicaRecord {
+  disclosureId: number;
+  source: DisclosureSource;
+  companyName: string;
+  secCode: string | null;
+  title: string;
+  publishedAt: string;
+  tag: DisclosureTag;
 }
 
 function nowIso(): string {
@@ -370,6 +395,22 @@ function initializeDatabase(target: DatabaseSync): void {
       PRIMARY KEY(disclosure_id, kind),
       FOREIGN KEY(disclosure_id) REFERENCES disclosures(id) ON DELETE CASCADE
     );
+
+    CREATE TABLE IF NOT EXISTS disclosure_summary_jobs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      disclosure_id INTEGER NOT NULL,
+      provider TEXT NOT NULL,
+      status TEXT NOT NULL,
+      requested_at TEXT NOT NULL,
+      dispatched_at TEXT,
+      completed_at TEXT,
+      attempt_count INTEGER NOT NULL DEFAULT 0,
+      error_text TEXT,
+      markdown_path TEXT,
+      FOREIGN KEY(disclosure_id) REFERENCES disclosures(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS disclosure_summary_jobs_pending_index
+      ON disclosure_summary_jobs(provider, status, requested_at, id);
   `);
 
   const companyColumns = target.prepare('PRAGMA table_info(companies)').all() as Array<{ name: string }>;
@@ -724,6 +765,7 @@ function rowToDisclosure(row: Record<string, unknown>): DisclosureListItem {
     summaryText: textOrNull(row.summary_text),
     summaryModel: textOrNull(row.summary_model),
     summaryUpdatedAt: textOrNull(row.summary_updated_at),
+    summaryUrl: textOrNull(row.summary_text) ? `/api/disclosures/${id}/summary.md` : null,
   };
 }
 
@@ -832,6 +874,166 @@ export function saveDisclosureSummary(id: number, text: string, model: string): 
     SET summary_text = ?, summary_model = ?, summary_updated_at = ?, updated_at = ?
     WHERE id = ?
   `).run(text.trim(), model.trim(), timestamp, timestamp, id);
+}
+
+function rowToMlxSummaryJob(row: Record<string, unknown>): MlxSummaryJob {
+  return {
+    id: Number(row.id),
+    disclosureId: Number(row.disclosure_id),
+    status: row.status as MlxSummaryJob['status'],
+    requestedAt: String(row.requested_at),
+    dispatchedAt: textOrNull(row.dispatched_at),
+    completedAt: textOrNull(row.completed_at),
+    attemptCount: Number(row.attempt_count || 0),
+    error: textOrNull(row.error_text),
+    markdownPath: textOrNull(row.markdown_path),
+  };
+}
+
+export function enqueueDisclosureSummaryJobs(
+  ids: number[],
+  provider: DisclosureSummaryProvider,
+): Array<MlxSummaryJob | { disclosureId: number; error: string }> {
+  if (provider !== 'mlx') return [];
+  const target = getDisclosureDatabase();
+  const now = nowIso();
+  const insert = target.prepare(`
+    INSERT INTO disclosure_summary_jobs (disclosure_id, provider, status, requested_at)
+    VALUES (?, 'mlx', 'queued', ?)
+  `);
+  const active = target.prepare(`
+    SELECT * FROM disclosure_summary_jobs
+    WHERE disclosure_id = ? AND provider = 'mlx' AND status IN ('queued', 'dispatched')
+    ORDER BY id DESC LIMIT 1
+  `);
+  const result: Array<MlxSummaryJob | { disclosureId: number; error: string }> = [];
+  for (const id of ids) {
+    const disclosure = getDisclosure(id);
+    if (!disclosure) {
+      result.push({ disclosureId: id, error: '指定された開示情報が見つかりません。' });
+      continue;
+    }
+    if (!disclosure.pdfAvailable) {
+      result.push({ disclosureId: id, error: 'この開示情報には要約可能なPDFがありません。' });
+      continue;
+    }
+    if (disclosure.tag === 'NOISE') {
+      result.push({ disclosureId: id, error: 'NOISEに分類された開示はMLX要約の対象外です。' });
+      continue;
+    }
+    const existing = active.get(id) as Record<string, unknown> | undefined;
+    if (existing) {
+      result.push(rowToMlxSummaryJob(existing));
+      continue;
+    }
+    const inserted = insert.run(id, now);
+    const row = target.prepare('SELECT * FROM disclosure_summary_jobs WHERE id = ?')
+      .get(Number(inserted.lastInsertRowid)) as Record<string, unknown>;
+    result.push(rowToMlxSummaryJob(row));
+  }
+  return result;
+}
+
+export function claimNextMlxSummaryJob(): MlxSummaryJob | null {
+  const target = getDisclosureDatabase();
+  const row = target.prepare(`
+    SELECT * FROM disclosure_summary_jobs
+    WHERE provider = 'mlx' AND status = 'queued'
+    ORDER BY requested_at ASC, id ASC LIMIT 1
+  `).get() as Record<string, unknown> | undefined;
+  if (!row) return null;
+  target.prepare(`
+    UPDATE disclosure_summary_jobs
+    SET status = 'dispatched', dispatched_at = ?, attempt_count = attempt_count + 1, error_text = NULL
+    WHERE id = ? AND status = 'queued'
+  `).run(nowIso(), Number(row.id));
+  const claimed = target.prepare('SELECT * FROM disclosure_summary_jobs WHERE id = ?')
+    .get(Number(row.id)) as Record<string, unknown> | undefined;
+  return claimed ? rowToMlxSummaryJob(claimed) : null;
+}
+
+export function requeueDispatchedMlxSummaryJobs(): number {
+  const result = getDisclosureDatabase().prepare(`
+    UPDATE disclosure_summary_jobs SET status = 'queued', dispatched_at = NULL
+    WHERE provider = 'mlx' AND status = 'dispatched'
+  `).run();
+  return Number(result.changes);
+}
+
+export function completeMlxSummaryJob(
+  jobId: number,
+  summaryText: string,
+  model: string,
+  markdownPath: string,
+): MlxSummaryJob {
+  const target = getDisclosureDatabase();
+  const job = target.prepare(`SELECT * FROM disclosure_summary_jobs WHERE id = ? AND provider = 'mlx'`)
+    .get(jobId) as Record<string, unknown> | undefined;
+  if (!job) throw new Error('指定されたMLX要約ジョブが見つかりません。');
+  const text = summaryText.trim();
+  if (!text) throw new Error('MLX要約本文が空です。');
+  saveDisclosureSummary(Number(job.disclosure_id), text, model);
+  target.prepare(`
+    UPDATE disclosure_summary_jobs
+    SET status = 'completed', completed_at = ?, error_text = NULL, markdown_path = ?
+    WHERE id = ?
+  `).run(nowIso(), markdownPath.trim().slice(0, 4_000) || null, jobId);
+  return rowToMlxSummaryJob(target.prepare('SELECT * FROM disclosure_summary_jobs WHERE id = ?')
+    .get(jobId) as Record<string, unknown>);
+}
+
+export function failMlxSummaryJob(jobId: number, error: string): void {
+  getDisclosureDatabase().prepare(`
+    UPDATE disclosure_summary_jobs
+    SET status = 'failed', completed_at = ?, error_text = ?
+    WHERE id = ? AND provider = 'mlx'
+  `).run(nowIso(), error.trim().slice(0, 2_000) || 'MLX要約に失敗しました。', jobId);
+}
+
+export function getMlxSummaryQueueCounts(): { queuedJobs: number; activeJobs: number } {
+  const row = getDisclosureDatabase().prepare(`
+    SELECT
+      SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END) AS queued_jobs,
+      SUM(CASE WHEN status = 'dispatched' THEN 1 ELSE 0 END) AS active_jobs
+    FROM disclosure_summary_jobs WHERE provider = 'mlx'
+  `).get() as { queued_jobs: number | bigint | null; active_jobs: number | bigint | null };
+  return { queuedJobs: Number(row.queued_jobs || 0), activeJobs: Number(row.active_jobs || 0) };
+}
+
+export function analyzeDisclosurePriorityFilters(
+  filters: DisclosurePriorityFilter[],
+): DisclosurePriorityAnalysis[] {
+  const titles = getDisclosureDatabase().prepare(`
+    SELECT title FROM disclosures WHERE withdrawn = 0
+  `).all() as Array<{ title: string }>;
+  return filters.map((filter) => ({
+    id: filter.id,
+    label: filter.label,
+    enabled: filter.enabled,
+    keywords: [...filter.keywords],
+    historicalMatches: titles.filter((row) => matchDisclosurePriorityFilters(row.title, [filter]).length > 0).length,
+  }));
+}
+
+export function listDisclosureReplicaRecords(ids?: number[]): DisclosureReplicaRecord[] {
+  const target = getDisclosureDatabase();
+  const normalizedIds = Array.from(new Set((ids || []).filter((id) => Number.isInteger(id) && id > 0)));
+  const where = normalizedIds.length > 0
+    ? `WHERE withdrawn = 0 AND id IN (${normalizedIds.map(() => '?').join(', ')})`
+    : 'WHERE withdrawn = 0';
+  const rows = target.prepare(`
+    SELECT id, source, company_name, sec_code, title, published_at, tag
+    FROM disclosures ${where} ORDER BY id ASC
+  `).all(...normalizedIds) as Array<Record<string, unknown>>;
+  return rows.map((row) => ({
+    disclosureId: Number(row.id),
+    source: row.source as DisclosureSource,
+    companyName: String(row.company_name),
+    secCode: textOrNull(row.sec_code),
+    title: String(row.title),
+    publishedAt: String(row.published_at),
+    tag: row.tag as DisclosureTag,
+  }));
 }
 
 function rowToCompany(row: Record<string, unknown>): DisclosureCompany {

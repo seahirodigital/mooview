@@ -1,4 +1,8 @@
-import type { DisclosureSource, DisclosureTag } from '../disclosureTypes';
+import type {
+  DisclosurePriorityFilter,
+  DisclosureSource,
+  DisclosureTag,
+} from '../disclosureTypes';
 
 function normalizeTitle(value: string): string {
   return value.normalize('NFKC').toLowerCase().replace(/\s+/g, '');
@@ -29,4 +33,15 @@ export function classifyDisclosure(
   }
   if (source === 'tdnet' || source === 'tdnet-scrape') return '適時開示';
   return 'その他';
+}
+
+export function matchDisclosurePriorityFilters(
+  title: string,
+  filters: DisclosurePriorityFilter[],
+): DisclosurePriorityFilter[] {
+  const normalizedTitle = normalizeTitle(title);
+  return filters.filter((filter) => filter.enabled && filter.keywords.some((keyword) => {
+    const normalizedKeyword = normalizeTitle(keyword);
+    return normalizedKeyword.length > 0 && normalizedTitle.includes(normalizedKeyword);
+  }));
 }

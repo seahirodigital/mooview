@@ -29,6 +29,25 @@ export const DEFAULT_DISCLOSURE_NOISE_KEYWORDS = [
 export type DisclosureTag = typeof DISCLOSURE_TAGS[number];
 export type DisclosureSource = 'edinet' | 'edinet-db' | 'tdnet' | 'tdnet-scrape';
 export type DisclosureSourceGroup = 'edinet' | 'tdnet';
+export type DisclosureSummaryProvider = 'gemini' | 'mlx';
+
+export interface DisclosurePriorityFilter {
+  id: string;
+  label: string;
+  description: string;
+  keywords: string[];
+  enabled: boolean;
+}
+
+// 過去の開示タイトルを分類して、投資判断に直結しやすい語群だけを通知対象にする。
+export const DEFAULT_DISCLOSURE_PRIORITY_FILTERS: DisclosurePriorityFilter[] = [
+  { id: 'earnings', label: '決算・業績', description: '決算、業績予想、売上・利益の大幅な変化', keywords: ['決算短信', '業績予想', '通期予想', '上方修正', '下方修正', '業績修正'], enabled: true },
+  { id: 'shareholder-return', label: '配当・株主還元', description: '配当、優待、自己株式の取得・消却', keywords: ['配当', '増配', '減配', '自己株式', '自己株買い', '株主優待'], enabled: true },
+  { id: 'capital-policy', label: '資本政策', description: '株式分割、増資、社債、新株予約権', keywords: ['株式分割', '公募増資', '第三者割当', '新株予約権', '転換社債', '社債'], enabled: true },
+  { id: 'ma', label: 'M&A・再編', description: '買収、売却、TOB、合併、事業譲渡', keywords: ['株式取得', '株式譲渡', '買収', 'TOB', '公開買付', '合併', '会社分割', '事業譲渡'], enabled: true },
+  { id: 'contract', label: '大型案件', description: '大型受注、提携、主要顧客・製品の重要変化', keywords: ['大型受注', '受注', '業務提携', '資本業務提携', '契約締結', '販売開始'], enabled: true },
+  { id: 'risk', label: '重要リスク', description: '不祥事、訴訟、行政処分、事故、継続企業の懸念', keywords: ['不適切', '不正', '調査委員会', '訴訟', '行政処分', '事故', '継続企業の前提'], enabled: true },
+];
 
 export const DEFAULT_DISCLOSURE_GEMINI_PROMPT = `あなたは日本株の企業開示を読むアナリストです。
 添付されたPDFを読み、投資家が短時間で重要点を把握できる日本語要約を作成してください。
@@ -68,6 +87,7 @@ export interface DisclosureSettings {
   tdnetScrapePollMinutes: number;
   backfillDays: number;
   noiseFilterKeywords: string[];
+  priorityFilters: DisclosurePriorityFilter[];
 }
 
 export interface DisclosureApiSettings extends DisclosureSettings {
@@ -76,6 +96,7 @@ export interface DisclosureApiSettings extends DisclosureSettings {
     edinetDb: boolean;
     tdnet: boolean;
     gemini: boolean;
+    mlx: boolean;
     discord: boolean;
   };
 }
@@ -107,6 +128,7 @@ export interface DisclosureListItem {
   summaryText: string | null;
   summaryModel: string | null;
   summaryUpdatedAt: string | null;
+  summaryUrl: string | null;
 }
 
 export interface DisclosureListResponse {
@@ -152,6 +174,29 @@ export interface DisclosureSyncStatus {
     tdnet: DisclosureSyncSourceStatus;
     tdnetScrape: DisclosureSyncSourceStatus;
   };
+  mlxWorker: {
+    configured: boolean;
+    connected: boolean;
+    connectedAt: string | null;
+    lastError: string | null;
+    queuedJobs: number;
+    activeJobs: number;
+  };
+}
+
+export interface DisclosurePriorityAnalysis {
+  id: string;
+  label: string;
+  enabled: boolean;
+  historicalMatches: number;
+  keywords: string[];
+}
+
+export interface DisclosureMlxPrompt {
+  source: DisclosureSourceGroup;
+  text: string;
+  updatedAt: string | null;
+  path: string;
 }
 
 export interface DisclosureSyncRunSourceResult {
@@ -198,6 +243,10 @@ export const DEFAULT_DISCLOSURE_SETTINGS: DisclosureSettings = {
   tdnetScrapePollMinutes: 1,
   backfillDays: 100,
   noiseFilterKeywords: [...DEFAULT_DISCLOSURE_NOISE_KEYWORDS],
+  priorityFilters: DEFAULT_DISCLOSURE_PRIORITY_FILTERS.map((filter) => ({
+    ...filter,
+    keywords: [...filter.keywords],
+  })),
 };
 
 function clampInteger(value: unknown, fallback: number, minimum: number, maximum: number): number {
@@ -223,6 +272,26 @@ export function normalizeDisclosureSettings(value: unknown): DisclosureSettings 
         .filter(Boolean)))
         .slice(0, 100)
     : [...DEFAULT_DISCLOSURE_NOISE_KEYWORDS];
+  const suppliedFilters = Array.isArray(source.priorityFilters) ? source.priorityFilters : [];
+  const suppliedById = new Map(suppliedFilters
+    .filter((filter): filter is Partial<DisclosurePriorityFilter> & { id: string } => (
+      Boolean(filter) && typeof filter === 'object' && typeof (filter as { id?: unknown }).id === 'string'
+    ))
+    .map((filter) => [filter.id, filter]));
+  const priorityFilters = DEFAULT_DISCLOSURE_PRIORITY_FILTERS.map((defaultFilter) => {
+    const supplied = suppliedById.get(defaultFilter.id);
+    const keywords = Array.isArray(supplied?.keywords)
+      ? Array.from(new Set(supplied.keywords
+        .filter((keyword): keyword is string => typeof keyword === 'string')
+        .map((keyword) => keyword.trim().slice(0, 100))
+        .filter(Boolean))).slice(0, 30)
+      : [...defaultFilter.keywords];
+    return {
+      ...defaultFilter,
+      keywords: keywords.length > 0 ? keywords : [...defaultFilter.keywords],
+      enabled: supplied?.enabled === undefined ? defaultFilter.enabled : supplied.enabled === true,
+    };
+  });
   return {
     newDisclosureNotificationsEnabled: source.newDisclosureNotificationsEnabled === true,
     tdnetDisclosureNotificationsEnabled: source.tdnetDisclosureNotificationsEnabled === true,
@@ -236,5 +305,6 @@ export function normalizeDisclosureSettings(value: unknown): DisclosureSettings 
     tdnetScrapePollMinutes: clampInteger(source.tdnetScrapePollMinutes, 1, 1, 60),
     backfillDays: clampInteger(source.backfillDays, 100, 1, 365),
     noiseFilterKeywords,
+    priorityFilters,
   };
 }

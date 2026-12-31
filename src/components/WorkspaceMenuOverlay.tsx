@@ -14,6 +14,7 @@ const MENU_ITEMS: Array<{ view: AppView; label: string }> = [
   { view: 'charts', label: 'チャートビュー' },
   { view: 'value-chain', label: 'バリューチェーンマップ' },
   { view: 'macro-flow', label: 'マクロ資金フロー' },
+  { view: 'news_sector_flow', label: 'news_sector_flow' },
   { view: 'disclosures', label: '企業開示DB' },
   { view: 'high-dividend', label: '高配当シミュレーター' },
 ];

@@ -1,13 +1,15 @@
 import { Readable } from 'stream';
 import type { Express, Request, Response } from 'express';
 
-import type { DisclosureSourceGroup, DisclosureTag } from '../disclosureTypes';
+import type { DisclosureSourceGroup, DisclosureSummaryProvider, DisclosureTag } from '../disclosureTypes';
 import { notifyDiscordText } from './discordNotifier';
 import { summarizeDisclosure } from './disclosureAi';
 import { fetchDisclosurePdf } from './disclosureSources';
 import {
   getCompany,
   getDisclosure,
+  analyzeDisclosurePriorityFilters,
+  enqueueDisclosureSummaryJobs,
   listDisclosures,
   listLargeCapCompanies,
   readDisclosureSettings,
@@ -16,6 +18,12 @@ import {
   updateAllLargeCapCompanyNotifications,
   writeDisclosureSettings,
 } from './disclosureStore';
+import {
+  dispatchMlxSummaryJobs,
+  getMlxPrompt,
+  getMlxWorkerStatus,
+  saveMlxPrompt,
+} from './disclosureMlxWorker';
 import {
   forceEdinetDisclosureSync,
   forceDisclosureSync,
@@ -43,6 +51,16 @@ function optionalHttpsUrl(value: unknown, label: string): string | null {
   const normalized = normalizeHttpsUrl(value);
   if (!normalized) throw new Error(`${label}はHTTPS URLで入力してください。`);
   return normalized;
+}
+
+function publicSummaryUrl(id: number): string | null {
+  const base = process.env.MOOVIEW_PUBLIC_URL?.trim();
+  if (!base) return null;
+  try {
+    return new URL(`/api/disclosures/${id}/summary.md`, base.endsWith('/') ? base : `${base}/`).toString();
+  } catch {
+    return null;
+  }
 }
 
 async function handlePdf(request: Request, response: Response): Promise<void> {
@@ -115,7 +133,7 @@ export function registerDisclosureRoutes(app: Express): void {
 
   app.get('/api/disclosures/status', (_request, response) => {
     try {
-      response.json(getDisclosureServiceStatus());
+      response.json({ ...getDisclosureServiceStatus(), mlxWorker: getMlxWorkerStatus() });
     } catch (error) {
       response.status(500).json({ error: publicError(error) });
     }
@@ -129,6 +147,7 @@ export function registerDisclosureRoutes(app: Express): void {
         edinetDb: Boolean(process.env.EDINET_DB_API_KEY?.trim()),
         tdnet: true,
         gemini: Boolean(process.env.GEMINI_API_KEY?.trim()),
+        mlx: getMlxWorkerStatus().configured,
         discord: Boolean(process.env.DISCORD_WEBHOOK_URL?.trim()),
       },
     });
@@ -139,6 +158,33 @@ export function registerDisclosureRoutes(app: Express): void {
       response.json(writeDisclosureSettings(request.body?.settings ?? request.body));
     } catch (error) {
       response.status(400).json({ error: publicError(error) });
+    }
+  });
+
+  app.get('/api/disclosures/priority-analysis', (_request, response) => {
+    try {
+      response.json(analyzeDisclosurePriorityFilters(readDisclosureSettings().priorityFilters));
+    } catch (error) {
+      response.status(500).json({ error: publicError(error) });
+    }
+  });
+
+  app.get('/api/disclosures/mlx/prompt', (request, response) => {
+    const source = request.query.source === 'tdnet' ? 'tdnet' : 'edinet';
+    const prompt = getMlxPrompt(source);
+    if (!prompt) {
+      response.status(503).json({ error: 'Mac miniのMLXワーカーが未接続、またはプロンプトを未取得です。' });
+      return;
+    }
+    response.json(prompt);
+  });
+
+  app.put('/api/disclosures/mlx/prompt', async (request, response) => {
+    const source: DisclosureSourceGroup = request.body?.source === 'tdnet' ? 'tdnet' : 'edinet';
+    try {
+      response.json(await saveMlxPrompt(source, typeof request.body?.text === 'string' ? request.body.text : ''));
+    } catch (error) {
+      response.status(503).json({ error: publicError(error) });
     }
   });
 
@@ -282,6 +328,18 @@ export function registerDisclosureRoutes(app: Express): void {
       response.status(400).json({ error: '要約対象は1件以上20件以内で選択してください。' });
       return;
     }
+    const provider: DisclosureSummaryProvider = request.body?.provider === 'mlx' ? 'mlx' : 'gemini';
+    if (provider === 'mlx') {
+      const queued = enqueueDisclosureSummaryJobs(ids, provider);
+      dispatchMlxSummaryJobs();
+      response.status(202).json({
+        provider,
+        results: queued.map((item) => ('id' in item
+          ? { id: item.disclosureId, jobId: item.id, status: item.status }
+          : { id: item.disclosureId, error: item.error })),
+      });
+      return;
+    }
     const settings = readDisclosureSettings();
     const results: Array<{ id: number; text?: string; model?: string; error?: string }> = [];
     for (const id of ids) {
@@ -294,6 +352,7 @@ export function registerDisclosureRoutes(app: Express): void {
             '📝 **企業開示DB Gemini要約**',
             disclosure ? `企業: ${disclosure.companyName}${disclosure.secCode ? `（${disclosure.secCode}）` : ''}` : '',
             disclosure ? `タイトル: ${disclosure.title}` : '',
+            publicSummaryUrl(id) ? `要約URL: ${publicSummaryUrl(id)}` : '',
             '',
             result.text,
           ].filter(Boolean).join('\n'));
@@ -303,6 +362,30 @@ export function registerDisclosureRoutes(app: Express): void {
       }
     }
     response.json({ results });
+  });
+
+  app.get('/api/disclosures/:id/summary.md', (request, response) => {
+    try {
+      const disclosure = getDisclosure(numberParam(request.params.id, 0));
+      if (!disclosure?.summaryText) {
+        response.status(404).json({ error: '要約Markdownが見つかりません。' });
+        return;
+      }
+      response.type('text/markdown; charset=utf-8');
+      response.setHeader('Cache-Control', 'private, no-store');
+      response.send([
+        `# ${disclosure.companyName} ${disclosure.secCode ? `(${disclosure.secCode})` : ''}`.trim(),
+        '',
+        `- 開示日時: ${disclosure.publishedAt}`,
+        `- タイトル: ${disclosure.title}`,
+        `- 要約モデル: ${disclosure.summaryModel || '不明'}`,
+        '',
+        disclosure.summaryText,
+        '',
+      ].join('\n'));
+    } catch (error) {
+      response.status(500).json({ error: publicError(error) });
+    }
   });
 
   app.get('/api/disclosures/:id/pdf', (request, response) => {

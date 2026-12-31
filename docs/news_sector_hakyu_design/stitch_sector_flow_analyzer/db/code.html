@@ -1,0 +1,378 @@
+<!DOCTYPE html><html lang="ja"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>波及シナリオDB・インサイト管理 — SectorPulse</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'inflow': '#145335',
+        'on-inflow': '#FFFFFF',
+        'inflow-container': '#D6F2E3',
+        'on-inflow-container': '#09331E',
+        'outflow': '#BA1A1A',
+        'on-outflow': '#FFFFFF',
+        'outflow-container': '#FFDAD6',
+        'on-outflow-container': '#93000A',
+        'marker-macro': '#9B4500',
+        'on-marker-macro': '#FFFFFF',
+        'marker-macro-container': '#FFEDE5',
+        'on-marker-macro-container': '#682C00',
+        'light-primary': '#012D1D',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#1B4332',
+        'light-on-primary-container': '#CFE8DA',
+        'light-secondary': '#9B4500',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#FFDBCA',
+        'light-on-secondary-container': '#532200',
+        'light-tertiary': '#401B1B',
+        'light-on-tertiary': '#FFFFFF',
+        'light-tertiary-container': '#5A302F',
+        'light-on-tertiary-container': '#FFDAD8',
+        'light-error': '#BA1A1A',
+        'light-on-error': '#FFFFFF',
+        'light-error-container': '#FFDAD6',
+        'light-on-error-container': '#93000A',
+        'light-background': '#F7FAF8',
+        'light-on-background': '#181C1B',
+        'light-surface': '#F7FAF8',
+        'light-surface-dim': '#D7DBD9',
+        'light-surface-bright': '#FFFFFF',
+        'light-surface-container-lowest': '#FFFFFF',
+        'light-surface-container-low': '#F1F4F2',
+        'light-surface-container': '#EBEFED',
+        'light-surface-container-high': '#E6E9E7',
+        'light-surface-container-highest': '#E0E3E1',
+        'light-on-surface': '#181C1B',
+        'light-surface-variant': '#DDE4DE',
+        'light-on-surface-variant': '#414844',
+        'light-outline': '#6E756F',
+        'light-outline-variant': '#C1C8C2',
+        'light-inverse-surface': '#2D3130',
+        'light-inverse-on-surface': '#EEF1EF',
+        'light-inverse-primary': '#A5D0B9',
+      },
+      borderRadius: {
+        'sm': '2px',
+        'DEFAULT': '4px',
+        'md': '6px',
+        'lg': '8px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '12px',
+        'gutter-lg': '16px',
+        'gutter-xl': '24px',
+        'section': '32px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"BIZ UDPGothic"', 'sans-serif'],
+        'headline': ['"BIZ UDPGothic"', 'sans-serif'],
+        'title': ['"BIZ UDPGothic"', 'sans-serif'],
+        'body': ['"BIZ UDPGothic"', 'sans-serif'],
+        'label': ['"BIZ UDPGothic"', 'sans-serif'],
+        'mono': ['"JetBrains Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['36px', { lineHeight: '44px', letterSpacing: '-0.4px', fontWeight: '700' }],
+        'display-lg-mobile': ['28px', { lineHeight: '36px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-lg': ['24px', { lineHeight: '32px', letterSpacing: '-0.2px', fontWeight: '700' }],
+        'headline-md': ['18px', { lineHeight: '26px', letterSpacing: '0px', fontWeight: '700' }],
+        'title-md': ['15px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '700' }],
+        'body-md': ['14px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['13px', { lineHeight: '18px', letterSpacing: '0.1px', fontWeight: '700' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '700' }],
+        'mono-md': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '600' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'surface-enter': '180ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=BIZ+UDPGothic:wght@400;700&amp;family=JetBrains+Mono:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body class="bg-light-surface text-light-on-surface font-body">
+  <div class="min-h-[1024px] flex flex-col" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+    <!-- Shared App Shell Header (Identical across sibling screens) -->
+    <header class="bg-light-surface-container-lowest border-b border-light-outline-variant sticky top-0 z-20">
+      <div class="max-w-[1440px] mx-auto px-page-margin h-14 flex items-center justify-between gap-gutter-lg">
+        <div class="flex items-center gap-gutter-xl">
+          <div class="flex items-center gap-gutter-sm">
+            <span class="inline-flex items-center justify-center w-7 h-7 rounded bg-light-primary text-light-on-primary">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">ssid_chart</span>
+            </span>
+            <span class="font-headline text-title-md text-light-on-surface" data-design-text-token="title-md">SectorPulse</span>
+            <span class="hidden sm:inline-block font-label text-label-sm text-light-on-surface-variant bg-light-surface-container-low px-gutter-sm py-gutter-xs rounded-sm border border-light-outline-variant" data-design-text-token="label-sm">日米セクター資金流出入・波及分析</span>
+          </div>
+
+          <nav aria-label="メインナビゲーション" class="flex items-center gap-gutter-xs">
+            <a href="../chart-news-analysis/ChartNewsAnalysis.html" class="px-gutter-md py-gutter-sm rounded text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-on-surface font-label text-label-lg transition-colors duration-state-change">
+              <span data-design-text-token="label-lg">相対チャート＆波及分析</span>
+            </a>
+            <a href="../scenario-database/ScenarioDatabase.html" aria-current="page" class="px-gutter-md py-gutter-sm rounded bg-light-primary text-light-on-primary font-label text-label-lg transition-colors duration-state-change">
+              <span data-design-text-token="label-lg">波及シナリオDB</span>
+            </a>
+          </nav>
+        </div>
+
+        <div class="flex items-center gap-gutter-md">
+          <div class="hidden md:flex items-center gap-gutter-sm px-gutter-md py-gutter-xs rounded bg-light-surface-container-low border border-light-outline-variant">
+            <span class="font-label text-label-sm text-light-on-surface-variant" data-design-text-token="label-sm">運用枠</span>
+            <span class="font-mono text-mono-md text-light-on-surface tabular-nums" data-design-text-token="mono-md">¥3,000,000</span>
+          </div>
+          <span class="font-mono text-mono-sm text-light-on-surface-variant tabular-nums" data-design-text-token="mono-sm">2026/12/11 時点</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <main class="flex-1 max-w-[1440px] w-full mx-auto px-page-margin py-gutter-xl flex flex-col gap-gutter-xl">
+
+      <!-- Page Header -->
+      <section class="flex flex-wrap items-end justify-between gap-gutter-lg">
+        <div class="flex flex-col gap-gutter-xs">
+          <h1 class="font-headline text-headline-lg text-light-on-surface text-balance" data-design-text-token="headline-lg">
+            波及シナリオDB・インサイト管理
+          </h1>
+          <p class="font-body text-body-md text-light-on-surface-variant text-pretty" data-design-text-token="body-md">
+            ベースシナリオ・最新ニュース学習・個別企業IR反応の3本柱から、次に資金が向かうセクターを連想予測します。
+          </p>
+        </div>
+        <!-- COMPONENT: button-with-icon -->
+        <button data-component-id="button-with-icon" data-component-type="button" data-component-variant="with-icon" type="button" class="inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">add</span>
+          <span class="font-label text-label-lg" data-design-text-token="label-lg">波及ルールを追加</span>
+        </button>
+      </section>
+
+      <!-- 3つの柱 サマリーKPI -->
+      <section aria-label="シナリオDB蓄積状況">
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-gutter-lg items-stretch">
+          <!-- COMPONENT: card-elevated -->
+          <article data-component-id="card-elevated" data-component-type="card" data-component-variant="outlined" class="h-full bg-light-surface-container-lowest border border-light-outline-variant rounded p-gutter-lg flex flex-col justify-between gap-gutter-sm">
+            <header class="flex items-center justify-between gap-gutter-sm">
+              <span class="font-label text-label-sm text-light-on-surface-variant" data-design-text-token="label-sm">柱1: ベースシナリオDB</span>
+              <span class="font-mono text-mono-sm text-light-primary bg-light-surface-container-low px-gutter-sm py-gutter-xs rounded-sm tabular-nums" data-design-text-token="mono-sm">定石ルール</span>
+            </header>
+            <div class="flex items-baseline justify-between gap-gutter-sm">
+              <span class="font-mono text-headline-lg text-light-on-surface tabular-nums" data-design-text-token="headline-lg">24件</span>
+              <span class="font-body text-body-sm text-light-on-surface-variant" data-design-text-token="body-sm">金利・原油・為替の因果法則</span>
+            </div>
+          </article>
+
+          <article data-component-id="card-elevated" data-component-type="card" data-component-variant="outlined" class="h-full bg-light-surface-container-lowest border border-light-outline-variant rounded p-gutter-lg flex flex-col justify-between gap-gutter-sm">
+            <header class="flex items-center justify-between gap-gutter-sm">
+              <span class="font-label text-label-sm text-light-on-surface-variant" data-design-text-token="label-sm">柱2: 最新ニュース学習</span>
+              <span class="font-mono text-mono-sm text-on-inflow-container bg-inflow-container px-gutter-sm py-gutter-xs rounded-sm tabular-nums" data-design-text-token="mono-sm">今週 +3件</span>
+            </header>
+            <div class="flex items-baseline justify-between gap-gutter-sm">
+              <span class="font-mono text-headline-lg text-light-on-surface tabular-nums" data-design-text-token="headline-lg">18件</span>
+              <span class="font-body text-body-sm text-light-on-surface-variant" data-design-text-token="body-sm">実市場の反応から拡張した連鎖</span>
+            </div>
+          </article>
+
+          <article data-component-id="card-elevated" data-component-type="card" data-component-variant="outlined" class="h-full bg-light-surface-container-lowest border border-light-outline-variant rounded p-gutter-lg flex flex-col justify-between gap-gutter-sm">
+            <header class="flex items-center justify-between gap-gutter-sm">
+              <span class="font-label text-label-sm text-light-on-surface-variant" data-design-text-token="label-sm">柱3: 個別企業IR反応記録</span>
+              <span class="font-mono text-mono-sm text-on-marker-macro-container bg-marker-macro-container px-gutter-sm py-gutter-xs rounded-sm tabular-nums" data-design-text-token="mono-sm">日米対象</span>
+            </header>
+            <div class="flex items-baseline justify-between gap-gutter-sm">
+              <span class="font-mono text-headline-lg text-light-on-surface tabular-nums" data-design-text-token="headline-lg">31件</span>
+              <span class="font-body text-body-sm text-light-on-surface-variant" data-design-text-token="body-sm">減収・設備投資IRと関連領域の反応</span>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- 連想ゲーム的インサイト：直近の波及予測ハイライト -->
+      <section aria-label="現在の連想インサイト" class="bg-light-surface-container-lowest border border-light-outline-variant rounded p-gutter-xl flex flex-col gap-gutter-md">
+        <div class="flex flex-wrap items-center justify-between gap-gutter-sm">
+          <div class="flex items-center gap-gutter-sm">
+            <span class="material-symbols-outlined text-[20px] text-light-secondary" aria-hidden="true">hub</span>
+            <h2 class="font-headline text-headline-md text-light-on-surface" data-design-text-token="headline-md">
+              アクティブな連想インサイト：米CPI鈍化 × AI投資拡大からの次手予測
+            </h2>
+          </div>
+          <span class="font-mono text-mono-sm text-on-inflow-container bg-inflow-container px-gutter-sm py-gutter-xs rounded-sm tabular-nums" data-design-text-token="mono-sm">過去一致率 78% (7/9回)</span>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-gutter-lg items-stretch">
+          <div class="bg-light-surface-container-low border border-light-outline-variant rounded p-gutter-md flex flex-col gap-gutter-xs">
+            <span class="font-label text-label-sm text-light-primary" data-design-text-token="label-sm">1次波及（発生済み）</span>
+            <span class="font-title text-title-md text-light-on-surface" data-design-text-token="title-md">米国半導体 (SOXX) / BigTech</span>
+            <p class="font-body text-body-sm text-light-on-surface-variant" data-design-text-token="body-sm">12/08 CPI発表後に相対強弱 +2.48% 上昇</p>
+          </div>
+          <div class="bg-light-surface-container-low border border-light-outline-variant rounded p-gutter-md flex flex-col gap-gutter-xs">
+            <span class="font-label text-label-sm text-light-secondary" data-design-text-token="label-sm">2次波及（進行中）</span>
+            <span class="font-title text-title-md text-light-on-surface" data-design-text-token="title-md">セキュリティ (HACK) / 日本半導体装置</span>
+            <p class="font-body text-body-sm text-light-on-surface-variant" data-design-text-token="body-sm">3〜5営業日遅れで資金流入を確認 (+1.85%)</p>
+          </div>
+          <div class="bg-marker-macro-container border border-light-secondary rounded p-gutter-md flex flex-col gap-gutter-xs">
+            <span class="font-label text-label-sm text-on-marker-macro-container" data-design-text-token="label-sm">3次波及（次の狙い目候補）</span>
+            <span class="font-title text-title-md text-on-marker-macro-container" data-design-text-token="title-md">データセンター電力・電線 / 非鉄金属</span>
+            <p class="font-body text-body-sm text-on-marker-macro-container" data-design-text-token="body-sm">過去パターン上、2次波及ピーク後に資金循環しやすい領域</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3つの柱タブ切替 + シナリオテーブル -->
+      <section aria-label="シナリオデータベース一覧" class="bg-light-surface-container-lowest border border-light-outline-variant rounded p-gutter-xl flex flex-col gap-gutter-lg">
+        <!-- COMPONENT: tabs-horizontal -->
+        <div data-component-id="tabs-horizontal" data-component-type="tabs" data-component-variant="horizontal" class="w-full">
+          <div role="tablist" aria-label="シナリオDBの柱" class="flex flex-wrap items-center gap-gutter-xs border-b border-light-outline-variant">
+            <button role="tab" id="tab-base" aria-selected="true" aria-controls="panel-base" tabindex="0" onclick="switchPillar(&#39;base&#39;)" class="px-gutter-lg py-gutter-md border-b-2 border-light-primary text-light-primary transition-colors duration-state-change">
+              <span class="font-label text-label-lg" data-design-text-token="label-lg">1. ベースシナリオDB</span>
+            </button>
+            <button role="tab" id="tab-news" aria-selected="false" aria-controls="panel-news" tabindex="-1" onclick="switchPillar(&#39;news&#39;)" class="px-gutter-lg py-gutter-md border-b-2 border-transparent text-light-on-surface-variant hover:text-light-on-surface transition-colors duration-state-change">
+              <span class="font-label text-label-lg" data-design-text-token="label-lg">2. 最新ニュース学習・拡張</span>
+            </button>
+            <button role="tab" id="tab-ir" aria-selected="false" aria-controls="panel-ir" tabindex="-1" onclick="switchPillar(&#39;ir&#39;)" class="px-gutter-lg py-gutter-md border-b-2 border-transparent text-light-on-surface-variant hover:text-light-on-surface transition-colors duration-state-change">
+              <span class="font-label text-label-lg" data-design-text-token="label-lg">3. 個別企業IRへの反応記録</span>
+            </button>
+          </div>
+
+          <!-- Panel 1: ベースシナリオDB -->
+          <div role="tabpanel" id="panel-base" aria-labelledby="tab-base" tabindex="0" class="pt-gutter-lg overflow-x-auto">
+            <table class="w-full border-collapse text-left">
+              <thead class="bg-light-surface-container-low border-b border-light-outline-variant">
+                <tr>
+                  <th scope="col" class="px-gutter-lg py-gutter-md text-light-on-surface-variant"><span class="font-label text-label-sm" data-design-text-token="label-sm">トリガー事象（上流）</span></th>
+                  <th scope="col" class="px-gutter-lg py-gutter-md text-light-on-surface-variant"><span class="font-label text-label-sm" data-design-text-token="label-sm">資金流入セクター</span></th>
+                  <th scope="col" class="px-gutter-lg py-gutter-md text-light-on-surface-variant"><span class="font-label text-label-sm" data-design-text-token="label-sm">資金流出セクター</span></th>
+                  <th scope="col" class="px-gutter-lg py-gutter-md text-light-on-surface-variant"><span class="font-label text-label-sm" data-design-text-token="label-sm">2次・3次波及メモ</span></th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-light-outline-variant">
+                <tr class="hover:bg-light-surface-container-low">
+                  <td class="px-gutter-lg py-gutter-md"><span class="font-title text-title-md text-light-on-surface" data-design-text-token="title-md">長期金利の急上昇（FRBタカ派）</span></td>
+                  <td class="px-gutter-lg py-gutter-md"><span class="font-label text-label-sm bg-inflow-container text-on-inflow-container px-gutter-sm py-gutter-xs rounded-sm" data-design-text-token="label-sm">銀行 (XLF / 1615)</span></td>
+                  <td class="px-gutter-lg py-gutter-md"><span class="font-label text-label-sm bg-outflow-container text-on-outflow-container px-gutter-sm py-gutter-xs rounded-sm" data-design-text-token="label-sm">ハイテク・不動産</span></td>
+                  <td class="px-gutter-lg py-gutter-md"><span class="font-body text-body-sm text-light-on-surface-variant" data-design-text-token="body-sm">グロース株のPER調整後、保険・バリュー株へ資金滞留</span></td>
+                </tr>
+                <tr class="hover:bg-light-surface-container-low">
+                  <td class="px-gutter-lg py-gutter-md"><span class="font-title text-title-md text-light-on-surface" data-design-text-token="title-md">原油価格の急騰（WTI +5%超）</span></td>
+                  <td class="px-gutter-lg py-gutter-md"><span class="font-label text-label-sm bg-inflow-container text-on-inflow-container px-gutter-sm py-gutter-xs rounded-sm" data-design-text-token="label-sm">エネルギー・商社</span></td>
+                  <td class="px-gutter-lg py-gutter-md"><span class="font-label text-label-sm bg-outflow-container text-on-outflow-container px-gutter-sm py-gutter-xs rounded-sm" data-design-text-token="label-sm">空運・外食・陸運</span></td>
+                  <td class="px-gutter-lg py-gutter-md"><span class="font-body text-body-sm text-light-on-surface-variant" data-design-text-token="body-sm">燃料コスト増の価格転嫁が遅れる内需小売へ悪影響波及</span></td>
+                </tr>
+                <tr class="hover:bg-light-surface-container-low">
+                  <td class="px-gutter-lg py-gutter-md"><span class="font-title text-title-md text-light-on-surface" data-design-text-token="title-md">日米金利差縮小（円高進行）</span></td>
+                  <td class="px-gutter-lg py-gutter-md"><span class="font-label text-label-sm bg-inflow-container text-on-inflow-container px-gutter-sm py-gutter-xs rounded-sm" data-design-text-token="label-sm">内需小売・ニトリ等</span></td>
+                  <td class="px-gutter-lg py-gutter-md"><span class="font-label text-label-sm bg-outflow-container text-on-outflow-container px-gutter-sm py-gutter-xs rounded-sm" data-design-text-token="label-sm">自動車・精密機器</span></td>
+                  <td class="px-gutter-lg py-gutter-md"><span class="font-body text-body-sm text-light-on-surface-variant" data-design-text-token="body-sm">TOPIX内での外需から内需ディフェンシブへのローテーション</span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Panel 2: 最新ニュース学習・拡張 -->
+          <div role="tabpanel" id="panel-news" aria-labelledby="tab-news" tabindex="0" hidden class="pt-gutter-lg overflow-x-auto">
+            <table class="w-full border-collapse text-left">
+              <thead class="bg-light-surface-container-low border-b border-light-outline-variant">
+                <tr>
+                  <th scope="col" class="px-gutter-lg py-gutter-md text-light-on-surface-variant"><span class="font-label text-label-sm" data-design-text-token="label-sm">学習日</span></th>
+                  <th scope="col" class="px-gutter-lg py-gutter-md text-light-on-surface-variant"><span class="font-label text-label-sm" data-design-text-token="label-sm">ニュース事象</span></th>
+                  <th scope="col" class="px-gutter-lg py-gutter-md text-light-on-surface-variant"><span class="font-label text-label-sm" data-design-text-token="label-sm">学習された波及パターン</span></th>
+                  <th scope="col" class="px-gutter-lg py-gutter-md text-light-on-surface-variant text-right"><span class="font-label text-label-sm" data-design-text-token="label-sm">実測反応</span></th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-light-outline-variant">
+                <tr class="hover:bg-light-surface-container-low">
+                  <td class="px-gutter-lg py-gutter-md"><span class="font-mono text-mono-sm text-light-on-surface-variant tabular-nums" data-design-text-token="mono-sm">2026/12/08</span></td>
+                  <td class="px-gutter-lg py-gutter-md"><span class="font-title text-title-md text-light-on-surface" data-design-text-token="title-md">米CPI鈍化 × ハイパースケーラー投資増額</span></td>
+                  <td class="px-gutter-lg py-gutter-md"><span class="font-body text-body-sm text-light-on-surface-variant" data-design-text-token="body-sm">1次: SOXX → 2次: HACK・日半導体装置 → 3次: 電力インフラ</span></td>
+                  <td class="px-gutter-lg py-gutter-md text-right"><span class="font-mono text-mono-md text-inflow tabular-nums" data-design-text-token="mono-md">+2.48%</span></td>
+                </tr>
+                <tr class="hover:bg-light-surface-container-low">
+                  <td class="px-gutter-lg py-gutter-md"><span class="font-mono text-mono-sm text-light-on-surface-variant tabular-nums" data-design-text-token="mono-sm">2026/11/25</span></td>
+                  <td class="px-gutter-lg py-gutter-md"><span class="font-title text-title-md text-light-on-surface" data-design-text-token="title-md">政府向けサイバー防衛予算の増額報道</span></td>
+                  <td class="px-gutter-lg py-gutter-md"><span class="font-body text-body-sm text-light-on-surface-variant" data-design-text-token="body-sm">1次: HACK → 2次: 国内防衛・SIer → 3次: 認証SaaS</span></td>
+                  <td class="px-gutter-lg py-gutter-md text-right"><span class="font-mono text-mono-md text-inflow tabular-nums" data-design-text-token="mono-md">+1.92%</span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Panel 3: 個別企業IRへの反応記録 -->
+          <div role="tabpanel" id="panel-ir" aria-labelledby="tab-ir" tabindex="0" hidden class="pt-gutter-lg overflow-x-auto">
+            <table class="w-full border-collapse text-left">
+              <thead class="bg-light-surface-container-low border-b border-light-outline-variant">
+                <tr>
+                  <th scope="col" class="px-gutter-lg py-gutter-md text-light-on-surface-variant"><span class="font-label text-label-sm" data-design-text-token="label-sm">日付</span></th>
+                  <th scope="col" class="px-gutter-lg py-gutter-md text-light-on-surface-variant"><span class="font-label text-label-sm" data-design-text-token="label-sm">対象企業 / IR内容</span></th>
+                  <th scope="col" class="px-gutter-lg py-gutter-md text-light-on-surface-variant"><span class="font-label text-label-sm" data-design-text-token="label-sm">関連領域への波及反応</span></th>
+                  <th scope="col" class="px-gutter-lg py-gutter-md text-light-on-surface-variant text-right"><span class="font-label text-label-sm" data-design-text-token="label-sm">セクター反応</span></th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-light-outline-variant">
+                <tr class="hover:bg-light-surface-container-low">
+                  <td class="px-gutter-lg py-gutter-md"><span class="font-mono text-mono-sm text-light-on-surface-variant tabular-nums" data-design-text-token="mono-sm">2026/11/17</span></td>
+                  <td class="px-gutter-lg py-gutter-md"><span class="font-title text-title-md text-light-on-surface" data-design-text-token="title-md">中堅半導体A社：資金繰り悪化・減収発表</span></td>
+                  <td class="px-gutter-lg py-gutter-md"><span class="font-body text-body-sm text-light-on-surface-variant" data-design-text-token="body-sm">半導体ETFが一時連れ安するも、大手ファウンドリへシェア集中買い</span></td>
+                  <td class="px-gutter-lg py-gutter-md text-right"><span class="font-mono text-mono-md text-outflow tabular-nums" data-design-text-token="mono-md">-2.10%</span></td>
+                </tr>
+                <tr class="hover:bg-light-surface-container-low">
+                  <td class="px-gutter-lg py-gutter-md"><span class="font-mono text-mono-sm text-light-on-surface-variant tabular-nums" data-design-text-token="mono-sm">2026/11/09</span></td>
+                  <td class="px-gutter-lg py-gutter-md"><span class="font-title text-title-md text-light-on-surface" data-design-text-token="title-md">国内電線大手B社：データセンター向け受注上方修正</span></td>
+                  <td class="px-gutter-lg py-gutter-md"><span class="font-body text-body-sm text-light-on-surface-variant" data-design-text-token="body-sm">非鉄金属・電力インフラセクター全体へ連想買いが波及</span></td>
+                  <td class="px-gutter-lg py-gutter-md text-right"><span class="font-mono text-mono-md text-inflow tabular-nums" data-design-text-token="mono-md">+3.15%</span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <script>
+    function switchPillar(pillar) {
+      const tabs = ['base', 'news', 'ir'];
+      tabs.forEach((t) => {
+        const tabBtn = document.getElementById('tab-' + t);
+        const panel = document.getElementById('panel-' + t);
+        const isSelected = t === pillar;
+        tabBtn.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+        tabBtn.setAttribute('tabindex', isSelected ? '0' : '-1');
+        if (isSelected) {
+          tabBtn.className = 'px-gutter-lg py-gutter-md border-b-2 border-light-primary text-light-primary transition-colors duration-state-change';
+          panel.removeAttribute('hidden');
+        } else {
+          tabBtn.className = 'px-gutter-lg py-gutter-md border-b-2 border-transparent text-light-on-surface-variant hover:text-light-on-surface transition-colors duration-state-change';
+          panel.setAttribute('hidden', '');
+        }
+      });
+    }
+  </script>
+
+
+</body></html>

@@ -9,8 +9,14 @@ import {
 } from '../indicators';
 import { ChevronDown, List, Minus, Plus, RotateCcw, X } from 'lucide-react';
 import { getSeriesColor } from '../chartSeriesColors';
+import { percentChange as calculateChangePct } from '../sectorFlow';
 
 interface InteractiveCustomChartProps {
+  seriesColors?: Record<string, string>;
+  indexedComparison?: boolean;
+  viewportBars?: number;
+  eventGuide?: string;
+  onTimelineChange?: (dates: string[], plotWidth: number) => void;
   symbol: string;
   candles: Candle[];
   timeframe: Timeframe;
@@ -154,10 +160,6 @@ function getCandleCalendarDate(candle: Candle): string {
   return new Date(candle.time * 1000).toISOString().slice(0, 10);
 }
 
-function calculateChangePct(latest: number, base: number): number {
-  const denominator = Math.abs(base) > 0.0000001 ? Math.abs(base) : 1;
-  return ((latest - base) / denominator) * 100;
-}
 
 function calculatePreviousCloseFromChangePct(latest: number, changePct: number): number | null {
   const changeFactor = 1 + changePct / 100;
@@ -250,6 +252,11 @@ function interpolateCandle(start: Candle, end: Candle, progress: number): Candle
 }
 
 export function InteractiveCustomChart({
+  seriesColors,
+  indexedComparison = false,
+  viewportBars,
+  eventGuide,
+  onTimelineChange,
   symbol,
   candles,
   timeframe,
@@ -296,6 +303,9 @@ export function InteractiveCustomChart({
 }: InteractiveCustomChartProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
+  const touchPoints = useRef(new Map<number, {x:number;y:number}>());
+  const pinch = useRef<{distance:number;zoom:number}|null>(null);
+  const seriesColor = (symbol: string, index: number) => seriesColors?.[symbol] || getSeriesColor(symbol, index);
   const [dimensions, setDimensions] = useState({ width: 500, height: 350 });
   const [hoverData, setHoverData] = useState<{
     candleIdx: number;
@@ -429,11 +439,11 @@ export function InteractiveCustomChart({
 
   // Amount of candles to fit in chart width
   // The right-side axis column also hosts the comparison ranking tabs.
-  const priceAxisWidth = comparisonSymbols.length > 0 ? 132 : 60;
+  const priceAxisWidth = comparisonSymbols.length > 0 || indexedComparison ? 132 : 60;
   const plotWidth = Math.max(80, width - priceAxisWidth);
   const rightAxisWidth = width - plotWidth;
   const maxVisibleCount = Math.floor(plotWidth / zoomFactor);
-  const visibleCandleCount = Math.min(candles.length, Math.max(10, maxVisibleCount));
+  const visibleCandleCount = Math.min(candles.length, viewportBars ?? Math.max(10, maxVisibleCount));
 
   // Compute indices range based on scroll offset percentage (0 to 100)
   // 100% = latest portion (rightmost/present), 0% = oldest portion (leftmost)
@@ -467,8 +477,8 @@ export function InteractiveCustomChart({
     }
     const pct = Math.max(0, Math.min(100, scrollOffsetPct)) / 100;
     // Standard mapping: scrollPct=100 (pct=1) is present (start index is maxScrollIndex), scrollPct=0 is oldest (start index is 0)
-    return Math.floor(pct * maxScrollIndex);
-  }, [focusCandleIndex, maxScrollIndex, scrollOffsetPct, visibleCandleCount]);
+    return viewportBars ? Math.round(pct * maxScrollIndex) : Math.floor(pct * maxScrollIndex);
+  }, [focusCandleIndex, maxScrollIndex, scrollOffsetPct, visibleCandleCount, viewportBars]);
 
   const startIndex = Math.max(0, scrollIndex);
   const endIndex = Math.min(totalLength - 1, startIndex + visibleCandleCount - 1);
@@ -476,6 +486,10 @@ export function InteractiveCustomChart({
   const visibleCandles = useMemo(() => {
     return candles.slice(startIndex, endIndex + 1);
   }, [candles, startIndex, endIndex]);
+  useEffect(() => {
+    onTimelineChange?.(visibleCandles.map(getCandleCalendarDate), plotWidth);
+  }, [visibleCandles, plotWidth, onTimelineChange]);
+  const guideIndex = eventGuide ? visibleCandles.findIndex(c => getCandleCalendarDate(c) === eventGuide) : -1;
   const exportPlaybackActive = typeof exportPlaybackProgress === 'number';
   const normalizedExportPlaybackProgress = exportPlaybackActive
     ? Math.max(0, Math.min(1, exportPlaybackProgress))
@@ -633,6 +647,7 @@ export function InteractiveCustomChart({
   // 日次表示では前日終値、それ以外では表示範囲の最初の価格を比較基準にする
   const compStartPrice = useMemo(() => {
     const result: Record<string, number> = {};
+    if (indexedComparison) return Object.fromEntries(comparisonSymbols.map(s => [s, 1])) as Record<string, number>;
     comparisonSymbols.forEach((symbol) => {
       const candleMap = comparisonCandleMaps[symbol];
       const candleSeries = comparisonCandleSeries[symbol] || [];
@@ -657,7 +672,7 @@ export function InteractiveCustomChart({
     });
     return result;
   }, [
-    comparisonSymbols,
+    indexedComparison, comparisonSymbols,
     comparisonCandleMaps,
     comparisonCandleSeries,
     timeframe,
@@ -709,7 +724,7 @@ export function InteractiveCustomChart({
       const candleSeries = comparisonCandleSeries[symbol] || [];
       const startPrice = compStartPrice[symbol] || 1;
       visibleCandles.forEach((mainCandle) => {
-        const compCandle = findAlignedOrNearestCandle(candleSeries, candleMap, mainCandle, timeframe);
+        const compCandle = indexedComparison ? candleMap?.get(getCandleAlignmentKey(mainCandle, timeframe)) : findAlignedOrNearestCandle(candleSeries, candleMap, mainCandle, timeframe);
         if (compCandle) {
           const ratio = compCandle.close / startPrice;
           const scaledPrice = ratio * mainStartPrice;
@@ -778,7 +793,7 @@ export function InteractiveCustomChart({
 
       const points: ComparisonSeriesPoint[] = [];
       visibleCandles.forEach((mainCandle, sliceIndex) => {
-        const compCandle = findAlignedOrNearestCandle(candleSeries, candleMap, mainCandle, timeframe);
+        const compCandle = indexedComparison ? candleMap?.get(getCandleAlignmentKey(mainCandle, timeframe)) : findAlignedOrNearestCandle(candleSeries, candleMap, mainCandle, timeframe);
         if (!compCandle) return;
 
         const ratio = compCandle.close / startPrice;
@@ -906,7 +921,7 @@ export function InteractiveCustomChart({
         return [{
           key: compSym,
           symbol: compSym,
-          color: getSeriesColor(compSym, index),
+          color: seriesColor(compSym, index),
           y: lastPoint.y,
           rankPrice: lastPoint.scaledPrice,
           changePct: lastPoint.changePct,
@@ -1133,7 +1148,7 @@ export function InteractiveCustomChart({
         if (!best || distance < best.distance) {
           best = {
             symbol: compSym,
-            color: getSeriesColor(compSym, index),
+            color: seriesColor(compSym, index),
             x: point.x,
             y: point.y,
             distance,
@@ -1156,7 +1171,7 @@ export function InteractiveCustomChart({
         if (!best || hit.distance < best.distance) {
           best = {
             symbol: compSym,
-            color: getSeriesColor(compSym, index),
+            color: seriesColor(compSym, index),
             x: hit.x,
             y: hit.y,
             distance: hit.distance,
@@ -1285,7 +1300,8 @@ export function InteractiveCustomChart({
       const dx = e.clientX - dragStartX;
       const dy = e.clientY - dragStartY;
       // Calculate how many candles shifted
-      const shiftedCandlesCount = -dx / zoomFactor;
+      const step = viewportBars ? plotWidth / Math.max(1, visibleCandleCount - 1) : zoomFactor;
+      const shiftedCandlesCount = -dx / step;
       if (maxScrollIndex > 0) {
         const offsetShiftPct = (shiftedCandlesCount / maxScrollIndex) * 100;
         let nextPct = dragStartOffsetPct + offsetShiftPct;
@@ -1334,7 +1350,10 @@ export function InteractiveCustomChart({
       event.stopPropagation();
       const rect = svg.getBoundingClientRect();
       const mouseX = event.clientX - rect.left;
-      if (mouseX >= plotWidth || priceAxisFocused) {
+      if (viewportBars && mouseX < plotWidth && (event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY))) {
+        const distance = event.deltaX || event.deltaY;
+        setScrollOffsetPct(Math.min(100, Math.max(0, scrollOffsetPct + distance / Math.max(1,plotWidth) * viewportBars / Math.max(1,maxScrollIndex) * 100)));
+      } else if (mouseX >= plotWidth || priceAxisFocused) {
         adjustPriceScale(event.deltaY < 0);
       } else {
         adjustZoom(event.deltaY < 0);
@@ -1343,7 +1362,7 @@ export function InteractiveCustomChart({
 
     chartElement.addEventListener('wheel', handleNativeWheel, { passive: false });
     return () => chartElement.removeEventListener('wheel', handleNativeWheel);
-  }, [candles.length, plotWidth, priceAxisFocused, priceScale, zoomFactor]);
+  }, [candles.length, plotWidth, priceAxisFocused, priceScale, zoomFactor, viewportBars, scrollOffsetPct, maxScrollIndex, setScrollOffsetPct]);
 
   const currentCandle = hoverData
     ? candles[hoverData.candleIdx]
@@ -1494,9 +1513,11 @@ export function InteractiveCustomChart({
         >
           <div className="grid grid-cols-[repeat(auto-fit,minmax(118px,1fr))] gap-1">
             {comparisonSymbols.map((compSym, index) => {
-              const color = getSeriesColor(compSym, index);
+              const color = seriesColor(compSym, index);
               const activeCandle = hoverData ? candles[hoverData.candleIdx] : candles[candles.length - 1];
-              const compCandle = activeCandle
+              const compCandle = activeCandle && indexedComparison
+                ? comparisonCandleMaps[compSym]?.get(getCandleAlignmentKey(activeCandle, timeframe))
+                : activeCandle
                 ? findAlignedOrNearestCandle(
                   comparisonCandleSeries[compSym] || [],
                   comparisonCandleMaps[compSym],
@@ -1714,10 +1735,36 @@ export function InteractiveCustomChart({
             data-chart-export-svg="true"
             width={width}
             height={height}
-            onMouseDown={handleMouseDown}
-            onMouseMove={handleMouseMove}
-            onMouseUp={handleMouseUpOrLeave}
-            onMouseLeave={handleMouseUpOrLeave}
+            style={viewportBars ? {touchAction:'none'} : undefined}
+            onMouseDown={viewportBars ? undefined : handleMouseDown}
+            onMouseMove={viewportBars ? undefined : handleMouseMove}
+            onMouseUp={viewportBars ? undefined : handleMouseUpOrLeave}
+            onMouseLeave={viewportBars ? undefined : handleMouseUpOrLeave}
+            onPointerDown={viewportBars ? e => {
+              if (e.button !== 0) return;
+              e.currentTarget.setPointerCapture(e.pointerId);
+              touchPoints.current.set(e.pointerId, {x:e.clientX,y:e.clientY});
+              if (touchPoints.current.size === 1) handleMouseDown(e);
+              if (touchPoints.current.size === 2) {
+                const [a,b] = [...touchPoints.current.values()];
+                pinch.current = {distance: Math.hypot(a.x-b.x,a.y-b.y), zoom:zoomFactor};
+                handleMouseUpOrLeave();
+              }
+            } : undefined}
+            onPointerMove={viewportBars ? e => {
+              if (touchPoints.current.has(e.pointerId)) touchPoints.current.set(e.pointerId,{x:e.clientX,y:e.clientY});
+              if (pinch.current && touchPoints.current.size >= 2) {
+                const [a,b] = [...touchPoints.current.values()];
+                const distance = Math.hypot(a.x-b.x,a.y-b.y);
+                if (pinch.current.distance > 0) setZoomFactor(Math.max(2.5,Math.min(45,pinch.current.zoom*distance/pinch.current.distance)));
+              } else if (!pinch.current) handleMouseMove(e);
+            } : undefined}
+            onPointerUp={viewportBars ? e => {
+              touchPoints.current.delete(e.pointerId);
+              if (touchPoints.current.size === 0) pinch.current = null;
+              handleMouseUpOrLeave();
+            } : undefined}
+            onPointerCancel={viewportBars ? e => {touchPoints.current.delete(e.pointerId); if (!touchPoints.current.size) pinch.current=null; handleMouseUpOrLeave();} : undefined}
             onDoubleClick={(event) => {
               if (!renderPrimarySeries) return;
               const rect = event.currentTarget.getBoundingClientRect();
@@ -1792,6 +1839,8 @@ export function InteractiveCustomChart({
                 );
               })}
 
+              {indexedComparison && <line x1={0} x2={plotWidth} y1={getY(1)} y2={getY(1)} stroke="#63716d" strokeDasharray="3 4" />}
+              {guideIndex >= 0 && <line x1={getX(guideIndex)} x2={getX(guideIndex)} y1={0} y2={height} stroke="#efbc76" strokeDasharray="4 3" />}
               {focusDateActive && focusSliceIndex !== null && (
                 <g className="pointer-events-none">
                   <line
@@ -1930,7 +1979,7 @@ export function InteractiveCustomChart({
 
               {/* Render Comparison/Overlay Lines */}
               {comparisonSymbols.map((compSym, idx) => {
-                const strokeColor = getSeriesColor(compSym, idx);
+                const strokeColor = seriesColor(compSym, idx);
                 const pointsStr = getComparisonPolylinePoints(compSym);
                 if (!pointsStr) return null;
                 return (
@@ -1989,7 +2038,7 @@ export function InteractiveCustomChart({
 
               {/* Bottom Label dates */}
               {visibleCandles.map((c, i) => {
-                const drawLabelModulo = Math.max(2, Math.floor(65 / zoomFactor));
+                const drawLabelModulo = viewportBars ? 1 : Math.max(2, Math.floor(65 / zoomFactor));
                 if (i % drawLabelModulo !== 0) return null;
                 const xVal = getX(i);
                 return (
@@ -1997,13 +2046,13 @@ export function InteractiveCustomChart({
                     <line x1={xVal} y1={mainHeight - 25} x2={xVal} y2={mainHeight - 20} stroke="#303030" />
                     <text 
                       x={xVal}
-                      y={mainHeight - 8}
-                      fill="#8a8a8a"
-                      fontSize="8"
+                      y={mainHeight - (viewportBars ? (i % 2 ? 15 : 3) : 8)}
+                      fill={viewportBars ? '#bac7c0' : '#8a8a8a'}
+                      fontSize={viewportBars ? 10 : 8}
                       fontFamily={CHART_FONT_FAMILY}
-                      textAnchor="middle"
+                      textAnchor={viewportBars && i === 0 ? 'start' : 'middle'}
                     >
-                      {formatAxisDateLabel(c, timeframe)}
+                      {viewportBars ? getCandleCalendarDate(c).slice(5).replace('-', '/') : formatAxisDateLabel(c, timeframe)}
                     </text>
                   </g>
                 );

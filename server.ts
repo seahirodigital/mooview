@@ -2,6 +2,7 @@ import 'dotenv/config';
 
 import { spawn, type ChildProcess } from 'child_process';
 import express from 'express';
+import sectorFlowRouter from './server/sectorFlowRoutes';
 import fs from 'fs';
 import net from 'net';
 import os from 'os';
@@ -13,6 +14,7 @@ import { resolveMoomooGatewayKey } from './server/moomooClient.js';
 import { handleGeminiChartAnalysis } from './server/geminiHandler.js';
 import { registerDisclosureRoutes } from './server/disclosureRoutes.js';
 import { initializeDisclosureService } from './server/disclosureService.js';
+import { attachMlxWorkerWebSocket } from './server/disclosureMlxWorker.js';
 import {
   registerHighDividendRoutes,
   startHighDividendScheduler,
@@ -48,6 +50,14 @@ const host = process.env.HOST?.trim() || '0.0.0.0';
 let gatewayProcess: ChildProcess | null = null;
 
 app.use(express.json({ limit: '20mb' }));
+app.use('/api/news-sector-flow', (req, res, next) => {
+  const origin = req.get('origin');
+  if (origin && !workspaceSettingsOriginAllowed(origin, req.get('host') || '')) {
+    res.status(403).json({ error: '許可されていないオリジンです。' });
+    return;
+  }
+  next();
+}, sectorFlowRouter);
 
 // 起動直後に元帳を温め、最初に開くスマホ・Webで Apps Script のコールドスタートを待たせない。
 void readFinanceCloudSnapshot().catch((error) => {
@@ -545,11 +555,12 @@ async function startServer(): Promise<void> {
     });
   }
 
-  app.listen(port, host, () => {
+  const httpServer = app.listen(port, host, () => {
     console.log(`MooViewサーバー起動: http://${host === '0.0.0.0' ? '127.0.0.1' : host}:${port}`);
     startDiscordAutomationScheduler({ port });
     startHighDividendScheduler();
   });
+  attachMlxWorkerWebSocket(httpServer);
 }
 
 process.once('SIGINT', () => {

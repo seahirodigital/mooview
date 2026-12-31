@@ -21,6 +21,8 @@ import {
   DEFAULT_TDNET_GEMINI_PROMPT,
   type DisclosureApiSettings,
   type DisclosureCompany,
+  type DisclosureMlxPrompt,
+  type DisclosurePriorityAnalysis,
   type DisclosureSettings,
   type DisclosureSourceGroup,
   type DisclosureSyncStatus,
@@ -31,9 +33,12 @@ import {
   createDisclosureCompany,
   DISCLOSURE_COMPANY_NOTIFICATIONS_CHANGED_EVENT,
   fetchDisclosureCompanies,
+  fetchDisclosurePriorityAnalysis,
   fetchDisclosureSettings,
   fetchDisclosureStatus,
+  fetchMlxPrompt,
   saveDisclosureSettings,
+  saveMlxPrompt,
   setAllDisclosureCompanyNotifications,
   synchronizeEdinetDisclosures,
   synchronizeTdnetScrapedDisclosures,
@@ -177,6 +182,12 @@ export function DisclosureSettingsPanel() {
   const [syncingSource, setSyncingSource] = useState<DisclosureSyncAction | null>(null);
   const [bulkUpdatingSource, setBulkUpdatingSource] = useState<DisclosureSourceGroup | null>(null);
   const [promptSource, setPromptSource] = useState<DisclosureSourceGroup>('edinet');
+  const [mlxPromptSource, setMlxPromptSource] = useState<DisclosureSourceGroup>('edinet');
+  const [mlxPrompt, setMlxPrompt] = useState<DisclosureMlxPrompt | null>(null);
+  const [mlxPromptText, setMlxPromptText] = useState('');
+  const [mlxPromptSaving, setMlxPromptSaving] = useState(false);
+  const [priorityAnalysis, setPriorityAnalysis] = useState<DisclosurePriorityAnalysis[]>([]);
+  const [settingsTab, setSettingsTab] = useState<'general' | 'mlx'>('general');
   const [savedBackfillDays, setSavedBackfillDays] = useState(100);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -189,21 +200,30 @@ export function DisclosureSettingsPanel() {
     setLoading(true);
     setError(null);
     try {
-      const [nextSettings, nextStatus, nextCompanies] = await Promise.all([
+      const [nextSettings, nextStatus, nextCompanies, nextPriorityAnalysis] = await Promise.all([
         fetchDisclosureSettings(),
         fetchDisclosureStatus(),
         fetchDisclosureCompanies(companyQuery),
+        fetchDisclosurePriorityAnalysis(),
       ]);
       setSettings(nextSettings);
       setSavedBackfillDays(nextSettings.backfillDays);
       setStatus(nextStatus);
       setCompanies(nextCompanies);
+      setPriorityAnalysis(nextPriorityAnalysis);
+      if (nextStatus.mlxWorker?.connected) {
+        const nextPrompt = await fetchMlxPrompt(mlxPromptSource).catch(() => null);
+        if (nextPrompt) {
+          setMlxPrompt(nextPrompt);
+          setMlxPromptText(nextPrompt.text);
+        }
+      }
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : '企業開示DB設定を読み込めませんでした。');
     } finally {
       setLoading(false);
     }
-  }, [companyQuery]);
+  }, [companyQuery, mlxPromptSource]);
 
   useEffect(() => { void load(); }, []);
 
@@ -237,6 +257,50 @@ export function DisclosureSettingsPanel() {
 
   const updateSetting = <Key extends keyof DisclosureSettings>(key: Key, value: DisclosureSettings[Key]) => {
     setSettings((current) => current ? { ...current, [key]: value } : current);
+  };
+
+  const loadMlxPrompt = async (source: DisclosureSourceGroup) => {
+    setMlxPromptSource(source);
+    if (!status?.mlxWorker?.connected) return;
+    try {
+      const prompt = await fetchMlxPrompt(source);
+      setMlxPrompt(prompt);
+      setMlxPromptText(prompt.text);
+    } catch (loadError) {
+      setError(loadError instanceof Error ? loadError.message : 'MLX要約プロンプトを読み込めませんでした。');
+    }
+  };
+
+  const persistMlxPrompt = async () => {
+    setMlxPromptSaving(true);
+    setError(null);
+    try {
+      const saved = await saveMlxPrompt(mlxPromptSource, mlxPromptText);
+      setMlxPrompt(saved);
+      setMlxPromptText(saved.text);
+      setMessage(`MLX要約プロンプトをMac miniへ保存しました。保存先: ${saved.path}`);
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : 'MLX要約プロンプトを保存できませんでした。');
+    } finally {
+      setMlxPromptSaving(false);
+    }
+  };
+
+  const togglePriorityFilter = (id: string, enabled: boolean) => {
+    if (!settings) return;
+    updateSetting('priorityFilters', settings.priorityFilters.map((filter) => (
+      filter.id === id ? { ...filter, enabled } : filter
+    )));
+  };
+
+  const persistPriorityFilters = async () => {
+    if (!settings) return;
+    await persistSettings(settings, '重要開示MLX自動要約フィルターを保存しました。次回以降の新着開示へ反映します。');
+    try {
+      setPriorityAnalysis(await fetchDisclosurePriorityAnalysis());
+    } catch {
+      // 保存済み設定を優先し、集計値は次回のパネル再読込で更新する。
+    }
   };
 
   const toggleNotification = (
@@ -372,6 +436,12 @@ export function DisclosureSettingsPanel() {
 
   return (
     <div data-disclosure-settings="true" className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2 text-xs">
+      <div className="grid grid-cols-2 gap-1 border border-[#2b2b2b] bg-[#0b0b0b] p-1">
+        <button type="button" onClick={() => setSettingsTab('general')} aria-pressed={settingsTab === 'general'} className={`flex h-8 items-center justify-center gap-1.5 text-[10px] font-bold ${settingsTab === 'general' ? 'bg-[#252525] text-white' : 'text-gray-500 hover:text-gray-200'}`}><Database className="h-3.5 w-3.5" />DB設定</button>
+        <button type="button" onClick={() => setSettingsTab('mlx')} aria-pressed={settingsTab === 'mlx'} className={`flex h-8 items-center justify-center gap-1.5 text-[10px] font-bold ${settingsTab === 'mlx' ? 'bg-cyan-950/60 text-cyan-100' : 'text-gray-500 hover:text-cyan-100'}`}><Bot className="h-3.5 w-3.5" />MLX</button>
+      </div>
+
+      {settingsTab === 'general' && <>
       <SettingsSection title="企業開示DB" icon={<Database className="h-4 w-4 text-emerald-300" />}>
         <div className="flex justify-end"><button type="button" onClick={() => void load()} className="flex h-7 w-7 items-center justify-center border border-[#303030] text-gray-400 hover:text-white" aria-label="企業開示DB設定を再読込"><RefreshCw className="h-3.5 w-3.5" /></button></div>
         <div className="mt-2 flex flex-wrap gap-1">
@@ -379,6 +449,7 @@ export function DisclosureSettingsPanel() {
           <StatusBadge configured={settings?.apiConfigured.edinet === true} label="EDINET" />
           <StatusBadge configured={settings?.apiConfigured.edinetDb === true} label="EDINET DB" />
           <StatusBadge configured={settings?.apiConfigured.gemini === true} label="Gemini" />
+          <StatusBadge configured={status?.mlxWorker?.connected === true} label="MLX" />
           <StatusBadge configured={settings?.apiConfigured.discord === true} label="Discord" />
         </div>
         {status && <div className="mt-2 grid grid-cols-2 gap-1 font-mono text-[9px] text-gray-500"><span>開示 {status.disclosureCount.toLocaleString('ja-JP')}件</span><span>大企業 {status.largeCapCount.toLocaleString('ja-JP')}社</span></div>}
@@ -407,7 +478,6 @@ export function DisclosureSettingsPanel() {
             <div className="space-y-2">
               <Toggle checked={settings.newDisclosureNotificationsEnabled} onChange={(value) => toggleNotification('newDisclosureNotificationsEnabled', value)} label="EDINET新着通知" description="EDINET列にチェックした大企業の新着開示を通知します。" disabled={saving} />
               <Toggle checked={settings.tdnetDisclosureNotificationsEnabled} onChange={(value) => toggleNotification('tdnetDisclosureNotificationsEnabled', value)} label="TDNET新着通知" description="TDNET列にチェックした大企業の新着開示を通知します。" disabled={saving} />
-              <Toggle checked={settings.summaryNotificationsEnabled} onChange={(value) => toggleNotification('summaryNotificationsEnabled', value)} label="Gemini要約通知" description="手動要約が完了したとき、要約結果をDiscordへ通知します。" disabled={saving} />
             </div>
           </SettingsSection>
 
@@ -417,6 +487,7 @@ export function DisclosureSettingsPanel() {
             <label className="mt-2 block"><span className="mb-1 block text-[10px] font-bold text-gray-400">要約プロンプト</span><textarea value={promptText} onChange={(event) => updateSetting(promptKey, event.target.value)} maxLength={30_000} spellCheck={false} className="h-60 w-full resize-y border border-[#493b66] bg-[#080808] p-2 font-mono text-[10px] leading-relaxed text-gray-200 outline-none focus:border-violet-500" /><span className="mt-1 block text-right font-mono text-[9px] text-gray-600">{promptText.length.toLocaleString('ja-JP')} / 30,000</span></label>
             <div className="mt-2 grid grid-cols-2 gap-2"><button type="button" onClick={() => updateSetting(promptKey, promptSource === 'tdnet' ? DEFAULT_TDNET_GEMINI_PROMPT : DEFAULT_DISCLOSURE_GEMINI_PROMPT)} className="flex h-8 items-center justify-center gap-1 border border-[#343434] text-[10px] text-gray-300"><RotateCcw className="h-3 w-3" />初期値</button><button type="button" onClick={() => void persistSettings(settings, 'Gemini要約設定を保存しました。')} disabled={saving} className="flex h-8 items-center justify-center gap-1 border border-violet-800 bg-violet-950/45 text-[10px] font-bold text-violet-200 disabled:opacity-40"><Save className="h-3 w-3" />保存</button></div>
           </SettingsSection>
+
         </>
       )}
 
@@ -460,6 +531,36 @@ export function DisclosureSettingsPanel() {
           {companies.length === 0 && <div className="p-4 text-center text-[10px] text-gray-600">該当企業がありません</div>}
         </div>
       </SettingsSection>
+
+      </>}
+
+      {settings && settingsTab === 'mlx' && <>
+        <SettingsSection title="MLX 自動要約・Discord配信" icon={<Bot className="h-4 w-4 text-cyan-300" />} tone="border-[#173a42] bg-[#071215]">
+          <div className="mb-2 text-[9px] leading-relaxed text-gray-500">接続: {status?.mlxWorker?.connected ? 'Mac mini接続済み' : '未接続'} ／ キュー: {status?.mlxWorker?.queuedJobs ?? 0}件 ／ 実行中: {status?.mlxWorker?.activeJobs ?? 0}件</div>
+          <Toggle checked={settings.summaryNotificationsEnabled} onChange={(value) => toggleNotification('summaryNotificationsEnabled', value)} label="要約完了をDiscord配信" description="MLX・Geminiとも、要約を実行した開示のMarkdown本文とURLを企業開示DBチャンネルへ送信します。手動要約は重要フィルターに関係なく送信できます。" disabled={saving} />
+        </SettingsSection>
+
+        <SettingsSection title="重要開示MLX自動要約フィルター" icon={<Bot className="h-4 w-4 text-amber-300" />} tone="border-[#46391d] bg-[#151208]">
+          <p className="mb-2 text-[9px] leading-relaxed text-gray-500">過去の配信タイトルでの一致件数です。ONの分類に一致する新着PDFをMac miniのMLXで自動要約します。Discord通知の可否を選別する機能ではありません。OFFの開示も一覧から手動要約できます。</p>
+          <div className="space-y-1.5">
+            {settings.priorityFilters.map((filter) => {
+              const analysis = priorityAnalysis.find((candidate) => candidate.id === filter.id);
+              return <label key={filter.id} className="flex cursor-pointer items-start gap-2 border border-[#3a3220] bg-[#0b0b0b] p-2">
+                <input type="checkbox" checked={filter.enabled} onChange={(event) => togglePriorityFilter(filter.id, event.target.checked)} className="mt-0.5 accent-amber-500" />
+                <span className="min-w-0 flex-1"><span className="block text-[10px] font-bold text-amber-100">{filter.label} <span className="font-mono font-normal text-gray-500">過去 {analysis?.historicalMatches.toLocaleString('ja-JP') ?? '—'}件</span></span><span className="block text-[9px] leading-relaxed text-gray-500">{filter.description}：{filter.keywords.join(' / ')}</span></span>
+              </label>;
+            })}
+          </div>
+          <button type="button" onClick={() => void persistPriorityFilters()} disabled={saving} className="mt-2 flex h-8 w-full items-center justify-center gap-1 border border-amber-800 bg-amber-950/35 text-[10px] font-bold text-amber-100 disabled:opacity-40"><Save className="h-3 w-3" />自動要約フィルターを保存</button>
+        </SettingsSection>
+
+        <SettingsSection title="MLX要約プロンプト（Mac mini保存）" icon={<Bot className="h-4 w-4 text-cyan-300" />} tone="border-[#173a42] bg-[#071215]">
+          <label className="block"><span className="mb-1 block text-[10px] font-bold text-gray-400">プロンプト種別</span><select value={mlxPromptSource} onChange={(event) => void loadMlxPrompt(event.target.value as DisclosureSourceGroup)} disabled={!status?.mlxWorker?.connected || mlxPromptSaving} className="h-8 w-full border border-cyan-900 bg-[#080d0e] px-2 text-[10px] text-cyan-100 outline-none disabled:opacity-40"><option value="edinet">EDINET用プロンプト</option><option value="tdnet">TDNET用プロンプト</option></select></label>
+          <label className="mt-2 block"><span className="mb-1 block text-[10px] font-bold text-gray-400">Mac mini保存先</span><span className="block break-all border border-[#24444a] bg-[#060a0b] p-2 font-mono text-[9px] text-gray-500">{mlxPrompt?.path || '/Users/user/Library/Application Support/MooView/prompts/disclosure-mlx-prompt.md'}</span></label>
+          <label className="mt-2 block"><span className="mb-1 block text-[10px] font-bold text-gray-400">MLX要約プロンプト</span><textarea value={mlxPromptText} onChange={(event) => setMlxPromptText(event.target.value)} disabled={!status?.mlxWorker?.connected || mlxPromptSaving} maxLength={30_000} spellCheck={false} className="h-60 w-full resize-y border border-cyan-900 bg-[#060a0b] p-2 font-mono text-[10px] leading-relaxed text-gray-200 outline-none focus:border-cyan-500 disabled:opacity-40" /><span className="mt-1 block text-right font-mono text-[9px] text-gray-600">{mlxPromptText.length.toLocaleString('ja-JP')} / 30,000</span></label>
+          <button type="button" onClick={() => void persistMlxPrompt()} disabled={!status?.mlxWorker?.connected || mlxPromptSaving} className="mt-2 flex h-8 w-full items-center justify-center gap-1 border border-cyan-800 bg-cyan-950/35 text-[10px] font-bold text-cyan-100 disabled:opacity-40">{mlxPromptSaving ? <LoaderCircle className="h-3 w-3 animate-spin" /> : <Save className="h-3 w-3" />}Mac miniへ保存</button>
+        </SettingsSection>
+      </>}
 
       {(message || error) && <div className={`sticky bottom-0 whitespace-pre-wrap border p-2 text-[10px] ${error ? 'border-red-900 bg-red-950 text-red-200' : 'border-emerald-900 bg-emerald-950 text-emerald-200'}`}>{error || message}</div>}
     </div>

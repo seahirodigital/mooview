@@ -43,6 +43,7 @@ import { MacroFlowMap, getMacroFlowDefaultWatchlistChain } from './components/Ma
 import { DisclosureDatabase } from './components/DisclosureDatabase';
 import { DisclosureSettingsPanel } from './components/DisclosureSettingsPanel';
 import { WorkspaceMenuOverlay } from './components/WorkspaceMenuOverlay';
+import { NewsSectorFlow } from './components/NewsSectorFlow';
 import { HighDividendApp } from './highDividend/App';
 import FinanceSimulationApp from '../finance_simulation/ai_studio/finance-simulation/src/App';
 import { APP_VIEW_ORDER, type AppView } from './appView';
@@ -2330,7 +2331,7 @@ export default function App() {
   const sharedWorkspaceSaveInFlightRef = useRef(false);
   const sharedWorkspaceAutoMigrationAttemptedRef = useRef(false);
   const [appView, setAppView] = useState<AppView>(() =>
-    readStoredValue('mooview_active_view', 'charts')
+    new URLSearchParams(window.location.search).get('view') === 'news_sector_flow' ? 'news_sector_flow' : readStoredValue('mooview_active_view', 'charts')
   );
   const [discordAutomationTargetPanelIds, setDiscordAutomationTargetPanelIds] = useState<string[]>([]);
   const [discordAutomationUnavailableQuoteOperands, setDiscordAutomationUnavailableQuoteOperands] = useState<string[]>([]);
@@ -8245,6 +8246,12 @@ export default function App() {
     setWorkspaceMenuOpen(false);
   };
 
+  if (appView === 'news_sector_flow') {
+    return <>
+      <NewsSectorFlow settings={createDefaultIndicatorSettings('SECTOR')} openMenu={() => setWorkspaceMenuOpen(true)} />
+      <WorkspaceMenuOverlay isOpen={workspaceMenuOpen} currentView={appView} onClose={() => setWorkspaceMenuOpen(false)} onSelect={selectWorkspaceView} />
+    </>;
+  }
   if (appView === 'high-dividend' || appView === 'finance-simulation') {
     return (
       <>

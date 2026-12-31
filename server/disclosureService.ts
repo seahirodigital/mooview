@@ -30,6 +30,7 @@ import {
   type SourceSyncResult,
 } from './disclosureSources';
 import { seedLargeCapCompanies } from './largeCapImporter';
+import { enqueuePriorityMlxSummaryJobs, synchronizeDisclosureReplica } from './disclosureMlxWorker';
 
 const SCHEDULER_TICK_MS = 60_000;
 
@@ -119,7 +120,9 @@ async function synchronizeSource(
           : await syncTdnet(settings);
     if (result.baselineWasComplete && result.newDisclosureIds.length > 0) {
       await notifyNewDisclosures(result.newDisclosureIds);
+      enqueuePriorityMlxSummaryJobs(result.newDisclosureIds);
     }
+    synchronizeDisclosureReplica(result.newDisclosureIds);
     return result;
   })();
   runningPromises[source] = task;
@@ -271,7 +274,9 @@ export async function refreshDisclosuresForSearch(
   const results = await Promise.all(tasks);
   const pruned = pruneExpiredNonLargeCapDisclosures();
   const disclosureCount = countDisclosureRecords().disclosureCount;
-  const added = results.reduce((total, result) => total + result.newDisclosureIds.length, 0);
+  const newDisclosureIds = results.flatMap((result) => result.newDisclosureIds);
+  synchronizeDisclosureReplica(newDisclosureIds);
+  const added = newDisclosureIds.length;
   const processed = results.reduce((total, result) => total + result.processed, 0);
   const message = added > 0
     ? `${companies.length.toLocaleString('ja-JP')}社を再取得し、${added.toLocaleString('ja-JP')}件を追加しました。確認${processed.toLocaleString('ja-JP')}件です。`

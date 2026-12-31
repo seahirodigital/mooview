@@ -28,6 +28,7 @@ import {
   type DisclosureListItem,
   type DisclosureListResponse,
   type DisclosureSourceGroup,
+  type DisclosureSummaryProvider,
   type DisclosureTag,
 } from '../../disclosureTypes';
 import {
@@ -227,6 +228,7 @@ export function DisclosureDatabase() {
   const [syncingSource, setSyncingSource] = useState<DisclosureSyncAction | null>(null);
   const [searchSyncing, setSearchSyncing] = useState(false);
   const [summaryIds, setSummaryIds] = useState<Set<number>>(() => new Set());
+  const [summaryProvider, setSummaryProvider] = useState<DisclosureSummaryProvider>('mlx');
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [columnWidths, setColumnWidths] = useState<Record<DisclosureColumnKey, number>>(loadDisclosureColumnWidths);
@@ -498,14 +500,23 @@ export function DisclosureDatabase() {
       return;
     }
     if (ids.length > 20) {
-      setError('Gemini要約は一度に20件まで選択できます。');
+      setError('要約は一度に20件まで選択できます。');
       return;
     }
     setSummaryIds(new Set(ids));
     setError(null);
-    setMessage(`${ids.length}件を順番にGeminiで要約しています。`);
+    const providerLabel = summaryProvider === 'mlx' ? 'MLX（Gemma 4 26B）' : 'Gemini';
+    setMessage(`${ids.length}件を${providerLabel}で要約しています。`);
     try {
-      const result = await summarizeDisclosures(ids);
+      const result = await summarizeDisclosures(ids, summaryProvider);
+      if (summaryProvider === 'mlx') {
+        const queued = result.results.filter((item) => item.jobId);
+        const failures = result.results.filter((item) => item.error);
+        if (failures.length > 0) setError(failures.map((item) => `${item.id}: ${item.error}`).join('\n'));
+        setMessage(`${queued.length}件をMac miniのMLX要約キューへ登録しました。完了後、一覧を再読込するとMarkdown要約を表示できます。`);
+        await load();
+        return;
+      }
       const succeeded = result.results.filter((item) => item.text).map((item) => item.id);
       const failures = result.results.filter((item) => item.error);
       const firstSucceeded = result.results.find((item) => item.text);
@@ -526,7 +537,7 @@ export function DisclosureDatabase() {
       setMessage(`${succeeded.length}件のGemini要約が完了しました。`);
       await load();
     } catch (summaryError) {
-      setError(summaryError instanceof Error ? summaryError.message : 'Gemini要約に失敗しました。');
+      setError(summaryError instanceof Error ? summaryError.message : `${summaryProvider === 'mlx' ? 'MLX' : 'Gemini'}要約に失敗しました。`);
     } finally {
       setSummaryIds(new Set());
     }
@@ -570,7 +581,7 @@ export function DisclosureDatabase() {
       setSummaryCopied(true);
       window.setTimeout(() => setSummaryCopied(false), 2_000);
     } catch {
-      setError('Gemini要約の全文をクリップボードへコピーできませんでした。');
+      setError('要約の全文をクリップボードへコピーできませんでした。');
     }
   };
 
@@ -984,7 +995,7 @@ export function DisclosureDatabase() {
               }}
               disabled={!item.pdfAvailable || summaryIds.has(item.id)}
               className="flex h-7 items-center gap-1 border border-violet-900 bg-violet-950/35 px-2 font-bold text-violet-200 hover:bg-violet-900/50 disabled:opacity-30"
-              title={item.summaryText ? '左クリックで表示・右クリックで再実行メニュー' : 'Geminiで要約'}
+              title={item.summaryText ? '左クリックで表示・右クリックで再実行メニュー' : `${summaryProvider === 'mlx' ? 'MLX 26B' : 'Gemini'}で要約`}
             >
               {summaryIds.has(item.id)
                 ? <LoaderCircle className="h-3 w-3 animate-spin" />
@@ -1037,6 +1048,15 @@ export function DisclosureDatabase() {
               <p className="text-[9px] text-gray-500">TDNET・EDINET・EDINET DBの開示情報を一覧化</p>
             </div>
           </div>
+          <select
+            value={summaryProvider}
+            onChange={(event) => setSummaryProvider(event.target.value as DisclosureSummaryProvider)}
+            className="h-8 border border-violet-800 bg-[#101010] px-2 text-[10px] font-bold text-violet-100 outline-none"
+            aria-label="要約エンジン"
+          >
+            <option value="mlx">MLX 26B</option>
+            <option value="gemini">Gemini</option>
+          </select>
           <button
             type="button"
             onClick={() => void handleSync('tdnet-scrape')}
@@ -1162,7 +1182,7 @@ export function DisclosureDatabase() {
             className="flex h-8 items-center gap-1.5 border border-violet-800 bg-violet-950/50 px-3 font-bold text-violet-200 hover:bg-violet-900/55 disabled:cursor-not-allowed disabled:opacity-35"
           >
             {summaryIds.size > 0 ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Bot className="h-3.5 w-3.5" />}
-            選択PDFをGemini要約
+            選択PDFを{summaryProvider === 'mlx' ? 'MLX要約' : 'Gemini要約'}
           </button>
         </div>
 
@@ -1233,7 +1253,7 @@ export function DisclosureDatabase() {
               </div>
               <div className="mt-3 flex flex-wrap gap-2 text-[10px]">
                 <button type="button" onClick={() => handleRowSummary(item)} disabled={!item.pdfAvailable || summaryIds.has(item.id)} className="flex h-7 items-center gap-1 border border-violet-900 px-2 text-violet-200 disabled:opacity-30">
-                  <Bot className="h-3 w-3" />{item.summaryText ? '要約表示' : 'Gemini要約'}
+                  <Bot className="h-3 w-3" />{item.summaryText ? '要約表示' : `${summaryProvider === 'mlx' ? 'MLX' : 'Gemini'}要約`}
                 </button>
                 {item.documentUrl && <a href={item.documentUrl} target="_blank" rel="noreferrer" className="flex h-7 items-center gap-1 border border-cyan-900 px-2 text-cyan-300"><ExternalLink className="h-3 w-3" />PDF</a>}
                 {item.edinetDbCompanyUrl && <a href={item.edinetDbCompanyUrl} target="_blank" rel="noreferrer" className="flex h-7 items-center border border-emerald-900 px-2 text-emerald-300">EDINET DB</a>}
@@ -1274,7 +1294,7 @@ export function DisclosureDatabase() {
             <header className="flex shrink-0 items-start gap-2 border-b border-[#352747] px-3 py-2.5 md:items-center md:px-4">
               <div className="min-w-0 flex-1">
                 <h2 id="disclosure-summary-title" className="text-xs font-black text-violet-100 md:text-sm">
-                  Gemini要約
+                  開示要約
                 </h2>
                 <div className="mt-0.5 truncate text-[10px] font-bold text-gray-300" title={summaryViewer.title}>
                   {summaryViewer.companyName} ・ {summaryViewer.title}
@@ -1304,7 +1324,7 @@ export function DisclosureDatabase() {
                 type="button"
                 onClick={() => setSummaryViewer(null)}
                 className="flex h-8 w-8 shrink-0 items-center justify-center text-gray-400 hover:bg-[#171717] hover:text-white"
-                aria-label="Gemini要約を閉じる"
+                aria-label="開示要約を閉じる"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -1336,7 +1356,7 @@ export function DisclosureDatabase() {
           <button type="button" role="menuitem" disabled={!contextMenu.item.buffettCodeUrl} onClick={() => { openExternal(contextMenu.item.buffettCodeUrl); setContextMenu(null); }} className="flex h-8 w-full items-center gap-2 px-2 text-left text-amber-300 hover:bg-[#2a2418] disabled:text-gray-700"><ExternalLink className="h-3.5 w-3.5" />バフェット・コード</button>
           <button type="button" role="menuitem" disabled={!contextMenu.item.documentUrl} onClick={() => { openExternal(contextMenu.item.documentUrl); setContextMenu(null); }} className="flex h-8 w-full items-center gap-2 px-2 text-left text-cyan-300 hover:bg-[#17262a] disabled:text-gray-700"><FileText className="h-3.5 w-3.5" />PDFを表示</button>
           <button type="button" role="menuitem" disabled={!contextMenu.item.downloadUrl} onClick={() => { const item = contextMenu.item; setContextMenu(null); void downloadItemsIndividually([item]); }} className="flex h-8 w-full items-center gap-2 px-2 text-left text-cyan-200 hover:bg-[#17262a] disabled:text-gray-700"><Download className="h-3.5 w-3.5" />PDFを個別ダウンロード</button>
-          <button type="button" role="menuitem" disabled={!contextMenu.item.pdfAvailable || summaryIds.has(contextMenu.item.id)} onClick={() => { const item = contextMenu.item; setContextMenu(null); rerunSummary(item.id); }} className="flex h-8 w-full items-center gap-2 px-2 text-left text-violet-300 hover:bg-[#251b30] disabled:text-gray-700"><Bot className="h-3.5 w-3.5" />{contextMenu.item.summaryText ? 'Gemini要約を再実行' : 'Gemini要約'}</button>
+          <button type="button" role="menuitem" disabled={!contextMenu.item.pdfAvailable || summaryIds.has(contextMenu.item.id)} onClick={() => { const item = contextMenu.item; setContextMenu(null); rerunSummary(item.id); }} className="flex h-8 w-full items-center gap-2 px-2 text-left text-violet-300 hover:bg-[#251b30] disabled:text-gray-700"><Bot className="h-3.5 w-3.5" />{contextMenu.item.summaryText ? `${summaryProvider === 'mlx' ? 'MLX' : 'Gemini'}要約を再実行` : `${summaryProvider === 'mlx' ? 'MLX' : 'Gemini'}要約`}</button>
           <div className="my-1 border-t border-[#2b2b2b]" />
           <button
             type="button"

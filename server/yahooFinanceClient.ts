@@ -1,6 +1,7 @@
 export interface YahooFinanceQuote {
   symbol: string;
   price: number;
+  previousPrice?: number;
   currency?: string;
   exchangeName?: string;
   marketTime?: number;
@@ -70,9 +71,15 @@ async function fetchYahooJapanFundQuote(code: string): Promise<YahooFinanceQuote
   const title = html.match(/<title>([^<]+)<\/title>/i)?.[1]?.trim();
   const name = title?.replace(new RegExp(`【${code}】.*$`), '').trim();
   const nickname = html.match(/\\"nickName\\":\\"([^\"]*)\\"/i)?.[1]?.trim();
+  // Yahoo Finance Japanは前日比を同じ価格ボードに返すため、前営業日の基準価額を復元する。
+  const changeText = html.match(/\\"price\\":\{\\"value\\":\\"[\d,]+\\",\\"changePrice\\":\\"([+-]?[\d,]+)\\"/i)?.[1]
+    || html.match(/前日比[\s\S]{0,600}?_PriceChangeLabel__primary[^>]*>[\s\S]{0,300}?_StyledNumber__value[^>]*>([+-]?[\d,]+)</i)?.[1];
+  const change = Number((changeText || '').replace(/,/g, ''));
+  const previousPrice = Number.isFinite(change) && price - change > 0 ? price - change : undefined;
   const quote: YahooFinanceQuote = {
     symbol: code,
     price,
+    previousPrice,
     currency: 'JPY',
     exchangeName: 'Yahoo Finance Japan 投資信託',
     priceBasis: 'per_10000_units',
@@ -84,6 +91,17 @@ async function fetchYahooJapanFundQuote(code: string): Promise<YahooFinanceQuote
   return quote;
 }
 
+export async function requestYahooChart(symbol: string, params: Record<string, string>) {
+  const endpoint = new URL(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}`);
+  endpoint.search = new URLSearchParams(params).toString();
+  const response = await fetch(endpoint, {
+    headers: { Accept: 'application/json', 'User-Agent': 'MooView/1.0' },
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!response.ok) throw new Error(`Yahoo Finance HTTP ${response.status}`);
+  return response.json();
+}
+
 export async function fetchYahooFinanceQuote(rawTicker: unknown): Promise<YahooFinanceQuote> {
   const fundCode = normalizeJapaneseFundCode(rawTicker);
   if (fundCode) return fetchYahooJapanFundQuote(fundCode);
@@ -91,30 +109,34 @@ export async function fetchYahooFinanceQuote(rawTicker: unknown): Promise<YahooF
   const symbol = normalizeYahooFinanceSymbol(rawTicker);
   if (!symbol) throw new Error('Yahoo Financeのティッカーが空です。');
 
-  const endpoint = new URL(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}`);
-  endpoint.searchParams.set('range', '1d');
-  endpoint.searchParams.set('interval', '1m');
-  endpoint.searchParams.set('includePrePost', 'true');
-  const response = await fetch(endpoint, {
-    headers: { Accept: 'application/json', 'User-Agent': 'MooView/1.0' },
-    signal: AbortSignal.timeout(15_000),
-  });
-  if (!response.ok) throw new Error(`Yahoo Finance HTTP ${response.status}`);
-
-  const payload = await response.json() as {
+  const payload = await requestYahooChart(symbol, { range: '5d', interval: '1d', includePrePost: 'true' }) as {
     chart?: { result?: Array<{ meta?: Record<string, unknown>; indicators?: { quote?: Array<{ close?: Array<number | null> }> } }>; error?: { description?: string } | null };
   };
   const result = payload.chart?.result?.[0];
   const meta = result?.meta;
   const closes = result?.indicators?.quote?.[0]?.close || [];
-  const latestClose = [...closes].reverse().find((value) => Number.isFinite(Number(value)));
+  const validCloses = closes.map(Number).filter((value) => Number.isFinite(value) && value > 0);
+  const latestClose = validCloses.at(-1);
+  const priorDailyClose = validCloses.at(-2);
   const price = Number(meta?.regularMarketPrice ?? latestClose);
+  const marketChangePercent = Number(meta?.regularMarketChangePercent);
+  const previousPriceCandidate = Number(meta?.regularMarketPreviousClose);
+  // regularMarketPreviousCloseが欠けるETFでは、Yahooが返す当日騰落率を優先して前日終値を復元する。
+  const reconstructedPreviousPrice = Number.isFinite(marketChangePercent) && marketChangePercent > -100
+    ? price / (1 + marketChangePercent / 100)
+    : undefined;
+  const previousPrice = Number.isFinite(reconstructedPreviousPrice) && reconstructedPreviousPrice > 0
+    ? reconstructedPreviousPrice
+    : Number.isFinite(previousPriceCandidate) && previousPriceCandidate > 0
+      ? previousPriceCandidate
+      : priorDailyClose;
   if (!Number.isFinite(price) || price <= 0) {
     throw new Error(payload.chart?.error?.description || `${symbol}の現在値をYahoo Financeから取得できません。`);
   }
   return {
     symbol,
     price,
+    previousPrice: Number.isFinite(previousPrice) && previousPrice > 0 ? previousPrice : undefined,
     currency: typeof meta?.currency === 'string' ? meta.currency : undefined,
     exchangeName: typeof meta?.exchangeName === 'string' ? meta.exchangeName : undefined,
     marketTime: Number.isFinite(Number(meta?.regularMarketTime)) ? Number(meta?.regularMarketTime) : undefined,

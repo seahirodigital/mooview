@@ -1,0 +1,1180 @@
+<!DOCTYPE html><html lang="ja"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>相対チャート＆ニュース波及分析 — SectorPulse</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'inflow': '#145335',
+        'on-inflow': '#FFFFFF',
+        'inflow-container': '#D6F2E3',
+        'on-inflow-container': '#09331E',
+        'outflow': '#BA1A1A',
+        'on-outflow': '#FFFFFF',
+        'outflow-container': '#FFDAD6',
+        'on-outflow-container': '#93000A',
+        'marker-macro': '#9B4500',
+        'on-marker-macro': '#FFFFFF',
+        'marker-macro-container': '#FFEDE5',
+        'on-marker-macro-container': '#682C00',
+        'light-primary': '#012D1D',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#1B4332',
+        'light-on-primary-container': '#CFE8DA',
+        'light-secondary': '#9B4500',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#FFDBCA',
+        'light-on-secondary-container': '#532200',
+        'light-tertiary': '#401B1B',
+        'light-on-tertiary': '#FFFFFF',
+        'light-tertiary-container': '#5A302F',
+        'light-on-tertiary-container': '#FFDAD8',
+        'light-error': '#BA1A1A',
+        'light-on-error': '#FFFFFF',
+        'light-error-container': '#FFDAD6',
+        'light-on-error-container': '#93000A',
+        'light-background': '#F7FAF8',
+        'light-on-background': '#181C1B',
+        'light-surface': '#F7FAF8',
+        'light-surface-dim': '#D7DBD9',
+        'light-surface-bright': '#FFFFFF',
+        'light-surface-container-lowest': '#FFFFFF',
+        'light-surface-container-low': '#F1F4F2',
+        'light-surface-container': '#EBEFED',
+        'light-surface-container-high': '#E6E9E7',
+        'light-surface-container-highest': '#E0E3E1',
+        'light-on-surface': '#181C1B',
+        'light-surface-variant': '#DDE4DE',
+        'light-on-surface-variant': '#414844',
+        'light-outline': '#6E756F',
+        'light-outline-variant': '#C1C8C2',
+        'light-inverse-surface': '#2D3130',
+        'light-inverse-on-surface': '#EEF1EF',
+        'light-inverse-primary': '#A5D0B9',
+      },
+      borderRadius: {
+        'sm': '2px',
+        'DEFAULT': '4px',
+        'md': '6px',
+        'lg': '8px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '12px',
+        'gutter-lg': '16px',
+        'gutter-xl': '24px',
+        'section': '32px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"BIZ UDPGothic"', 'sans-serif'],
+        'headline': ['"BIZ UDPGothic"', 'sans-serif'],
+        'title': ['"BIZ UDPGothic"', 'sans-serif'],
+        'body': ['"BIZ UDPGothic"', 'sans-serif'],
+        'label': ['"BIZ UDPGothic"', 'sans-serif'],
+        'mono': ['"JetBrains Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['36px', { lineHeight: '44px', letterSpacing: '-0.4px', fontWeight: '700' }],
+        'display-lg-mobile': ['28px', { lineHeight: '36px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-lg': ['24px', { lineHeight: '32px', letterSpacing: '-0.2px', fontWeight: '700' }],
+        'headline-md': ['18px', { lineHeight: '26px', letterSpacing: '0px', fontWeight: '700' }],
+        'title-md': ['15px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '700' }],
+        'body-md': ['14px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['13px', { lineHeight: '18px', letterSpacing: '0.1px', fontWeight: '700' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '700' }],
+        'mono-md': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '600' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'surface-enter': '180ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=BIZ+UDPGothic:wght@400;700&amp;family=JetBrains+Mono:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body class="bg-light-surface text-light-on-surface font-body">
+  <div class="min-h-[1024px] flex flex-col" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+    <!-- Shared App Shell Header -->
+    <header class="bg-light-surface-container-lowest border-b border-light-outline-variant sticky top-0 z-20">
+      <div class="max-w-[1440px] mx-auto px-page-margin h-14 flex items-center justify-between gap-gutter-lg">
+        <div class="flex items-center gap-gutter-xl">
+          <div class="flex items-center gap-gutter-sm">
+            <span class="inline-flex items-center justify-center w-7 h-7 rounded bg-light-primary text-light-on-primary">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">ssid_chart</span>
+            </span>
+            <span class="font-headline text-title-md text-light-on-surface" data-design-text-token="title-md">SectorPulse</span>
+            <span class="hidden sm:inline-block font-label text-label-sm text-light-on-surface-variant bg-light-surface-container-low px-gutter-sm py-gutter-xs rounded-sm border border-light-outline-variant" data-design-text-token="label-sm">日米セクター資金流出入・波及分析</span>
+          </div>
+
+          <nav aria-label="メインナビゲーション" class="flex items-center gap-gutter-xs">
+            <a href="../chart-news-analysis/ChartNewsAnalysis.html" aria-current="page" class="px-gutter-md py-gutter-sm rounded bg-light-primary text-light-on-primary font-label text-label-lg transition-colors duration-state-change">
+              <span data-design-text-token="label-lg">相対チャート＆波及分析</span>
+            </a>
+            <a href="../scenario-database/ScenarioDatabase.html" class="px-gutter-md py-gutter-sm rounded text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-on-surface font-label text-label-lg transition-colors duration-state-change">
+              <span data-design-text-token="label-lg">波及シナリオDB</span>
+            </a>
+          </nav>
+        </div>
+
+        <div class="flex items-center gap-gutter-md">
+          <div class="hidden md:flex items-center gap-gutter-sm px-gutter-md py-gutter-xs rounded bg-light-surface-container-low border border-light-outline-variant">
+            <span class="font-label text-label-sm text-light-on-surface-variant" data-design-text-token="label-sm">運用枠</span>
+            <span class="font-mono text-mono-md text-light-on-surface tabular-nums" data-design-text-token="mono-md">¥3,000,000</span>
+          </div>
+          <span class="font-mono text-mono-sm text-light-on-surface-variant tabular-nums" data-design-text-token="mono-sm">2026/12/11 時点</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <main class="flex-1 max-w-[1440px] w-full mx-auto px-page-margin py-gutter-xl flex flex-col gap-gutter-xl">
+
+      <!-- 上流：日米主要指数＆マクロ基準サマリー -->
+      
+
+      <!-- コントロールバー：市場基準・サイクル・ニュース種別 -->
+      <section aria-label="表示条件フィルター" class="bg-light-surface-container-lowest border border-light-outline-variant rounded px-gutter-lg py-gutter-md flex flex-wrap items-center justify-between gap-gutter-lg">
+        <div class="flex flex-wrap items-center gap-gutter-lg">
+          <div class="flex items-center gap-gutter-sm">
+            <span class="font-label text-label-sm text-light-on-surface-variant" data-design-text-token="label-sm">相対基準:</span>
+            <!-- COMPONENT: chip-filter-active -->
+            <button id="btn-market-us" data-component-id="chip-filter-active" data-component-type="chip" data-component-variant="filter" aria-pressed="true" type="button" onclick="switchMarket(&#39;US&#39;)" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded bg-light-primary text-light-on-primary transition-colors duration-state-change">
+              <span class="font-label text-label-sm" data-design-text-token="label-sm">米国 (セクターETF / S&amp;P 500)</span>
+            </button>
+            <!-- COMPONENT: chip-action -->
+            <button id="btn-market-jp" data-component-id="chip-action" data-component-type="chip" data-component-variant="filter" aria-pressed="false" type="button" onclick="switchMarket(&#39;JP&#39;)" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded bg-light-surface-container-lowest text-light-on-surface-variant border border-light-outline-variant hover:bg-light-surface-container-low transition-colors duration-state-change">
+              <span class="font-label text-label-sm" data-design-text-token="label-sm">日本 (セクターETF / TOPIX)</span>
+            </button>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-gutter-sm">
+            <span class="font-label text-label-sm text-light-on-surface-variant" data-design-text-token="label-sm">期間:</span>
+            <button type="button" onclick="switchCycle(&#39;Daily&#39;)" id="btn-cycle-daily" class="px-gutter-sm py-gutter-xs rounded border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface-variant hover:bg-light-surface-container-low font-label text-label-sm transition-colors duration-state-change">
+              <span data-design-text-token="label-sm">Daily</span>
+            </button>
+            <button type="button" onclick="switchCycle(&#39;Weekly&#39;)" id="btn-cycle-weekly" class="px-gutter-sm py-gutter-xs rounded border border-light-primary bg-light-primary-container text-light-on-primary-container font-label text-label-sm transition-colors duration-state-change">
+              <span data-design-text-token="label-sm">Weekly</span>
+            </button>
+
+            <div class="flex items-center gap-gutter-xs">
+              <label for="period-count" class="sr-only">期間数値</label>
+              <select id="period-count" onchange="applyPeriod()" class="rounded border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface font-mono text-mono-sm py-gutter-xs pl-gutter-sm pr-gutter-xl focus:border-light-primary focus:ring-0">
+                <option value="1">1</option>
+                <option value="2">2</option>
+                <option value="3">3</option>
+                <option value="4" selected>4</option>
+                <option value="5">5</option>
+                <option value="6">6</option>
+                <option value="7">7</option>
+                <option value="8">8</option>
+                <option value="9">9</option>
+                <option value="10">10</option>
+              </select>
+              <label for="period-unit" class="sr-only">期間単位</label>
+              <select id="period-unit" onchange="updatePeriodOptions()" class="rounded border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface font-label text-label-sm py-gutter-xs pl-gutter-sm pr-gutter-xl focus:border-light-primary focus:ring-0">
+                <option value="days">days (1〜10日)</option>
+                <option value="weeks" selected>weeks (1〜10週)</option>
+                <option value="months">months (1〜12ヶ月)</option>
+              </select>
+            </div>
+
+            <button id="btn-calendar-toggle" type="button" onclick="toggleCalendar()" aria-expanded="false" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface hover:bg-light-surface-container-low font-label text-label-sm transition-colors duration-state-change">
+              <span class="material-symbols-outlined text-[16px]" aria-hidden="true">calendar_month</span>
+              <span data-design-text-token="label-sm">カレンダー指定</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-gutter-md">
+          <button id="btn-since-news" type="button" aria-pressed="false" onclick="toggleSinceNews()" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-secondary bg-marker-macro-container text-on-marker-macro-container hover:bg-light-secondary-container font-label text-label-sm transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-[16px]" aria-hidden="true">start</span>
+            <span data-design-text-token="label-sm">選択ニュース時点以降を表示</span>
+          </button>
+
+          <div class="flex items-center gap-gutter-sm">
+            <span class="inline-flex items-center gap-gutter-xs font-body text-body-sm text-light-on-surface-variant" data-design-text-token="body-sm">
+              <span class="inline-block w-2.5 h-2.5 rounded-full bg-marker-macro" aria-hidden="true"></span> マクロ
+            </span>
+            <span class="inline-flex items-center gap-gutter-xs font-body text-body-sm text-light-on-surface-variant" data-design-text-token="body-sm">
+              <span class="inline-block w-2.5 h-2.5 rounded-full bg-light-primary" aria-hidden="true"></span> 個別
+            </span>
+          </div>
+        </div>
+      </section>
+
+      <!-- カレンダー期間指定パネル（トグル表示） -->
+      <section id="calendar-panel" hidden aria-label="カレンダー期間指定" class="bg-light-surface-container-lowest border border-light-outline-variant rounded p-gutter-lg flex flex-wrap items-start justify-between gap-gutter-xl">
+        <div class="flex flex-col gap-gutter-md">
+          <div class="flex items-center gap-gutter-sm">
+            <span class="material-symbols-outlined text-[18px] text-light-primary" aria-hidden="true">date_range</span>
+            <h2 class="font-title text-title-md text-light-on-surface" data-design-text-token="title-md">カスタム期間設定（カレンダー）</h2>
+          </div>
+          <div class="flex flex-wrap items-center gap-gutter-md">
+            <div class="flex flex-col gap-gutter-xs">
+              <label for="cal-start" class="font-label text-label-sm text-light-on-surface-variant" data-design-text-token="label-sm">開始日</label>
+              <input id="cal-start" type="date" value="2026-11-10" class="rounded border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface font-mono text-mono-sm px-gutter-sm py-gutter-xs">
+            </div>
+            <span class="font-body text-body-md text-light-on-surface-variant pt-4">〜</span>
+            <div class="flex flex-col gap-gutter-xs">
+              <label for="cal-end" class="font-label text-label-sm text-light-on-surface-variant" data-design-text-token="label-sm">終了日</label>
+              <input id="cal-end" type="date" value="2026-12-11" class="rounded border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface font-mono text-mono-sm px-gutter-sm py-gutter-xs">
+            </div>
+            <button type="button" onclick="applyCalendarRange()" class="mt-4 px-gutter-md py-gutter-xs rounded bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container">
+              <span data-design-text-token="label-sm">期間を適用</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Mini December 2026 Calendar Preview -->
+        <div class="bg-light-surface-container-low border border-light-outline-variant rounded p-gutter-md min-w-[260px]">
+          <div class="flex items-center justify-between mb-gutter-sm">
+            <span class="font-mono text-mono-sm text-light-on-surface" data-design-text-token="mono-sm">2026年 12月</span>
+            <span class="font-body text-body-sm text-light-on-surface-variant" data-design-text-token="body-sm">選択中: 11/10〜12/11</span>
+          </div>
+          <div class="grid grid-cols-7 gap-gutter-xs text-center font-mono text-mono-sm">
+            <span class="text-light-on-surface-variant">日</span><span class="text-light-on-surface-variant">月</span><span class="text-light-on-surface-variant">火</span><span class="text-light-on-surface-variant">水</span><span class="text-light-on-surface-variant">木</span><span class="text-light-on-surface-variant">金</span><span class="text-light-on-surface-variant">土</span>
+            <span class="text-light-on-surface-variant"></span><span class="text-light-on-surface-variant"></span>
+            <span class="py-0.5 rounded-sm bg-inflow-container text-on-inflow-container">1</span>
+            <span class="py-0.5 rounded-sm bg-inflow-container text-on-inflow-container">2</span>
+            <span class="py-0.5 rounded-sm bg-inflow-container text-on-inflow-container">3</span>
+            <span class="py-0.5 rounded-sm bg-marker-macro-container text-on-marker-macro-container font-bold">4</span>
+            <span class="py-0.5 rounded-sm bg-inflow-container text-on-inflow-container">5</span>
+            <span class="py-0.5 rounded-sm bg-inflow-container text-on-inflow-container">6</span>
+            <span class="py-0.5 rounded-sm bg-inflow-container text-on-inflow-container">7</span>
+            <span class="py-0.5 rounded-sm bg-marker-macro text-on-marker-macro font-bold">8</span>
+            <span class="py-0.5 rounded-sm bg-inflow-container text-on-inflow-container">9</span>
+            <span class="py-0.5 rounded-sm bg-inflow-container text-on-inflow-container">10</span>
+            <span class="py-0.5 rounded-sm bg-light-primary text-light-on-primary font-bold">11</span>
+            <span class="py-0.5 text-light-on-surface-variant">12</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- メイン2カラム：左2/3 相対チャート＆セクター一覧 / 右1/3 ニュース波及インスペクタ -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-gutter-xl items-start">
+
+        <!-- 左カラム (8/12) -->
+        <div class="lg:col-span-8 flex flex-col gap-gutter-xl">
+
+          <!-- 4段連動チャート：マクロ4指標 → 個別ニュース時系列 → マクロニュース時系列 → 日米セクターETF相対チャート -->
+          <section aria-label="マクロ4指標・ニュース時系列・セクター相対強弱連動チャート" class="bg-light-surface-container-lowest border border-light-outline-variant rounded p-gutter-xl flex flex-col gap-gutter-md">
+            <header class="flex flex-col gap-gutter-sm">
+              <div class="flex flex-wrap items-start justify-between gap-gutter-md">
+                <div>
+                  <h1 id="chart-title" class="font-headline text-headline-md text-light-on-surface text-balance" data-design-text-token="headline-md">
+                    日米マクロ4指標 × ニュース時系列 × セクターETF相対強弱
+                  </h1>
+                  <p id="chart-subtitle" class="font-body text-body-sm text-light-on-surface-variant" data-design-text-token="body-sm">
+                    判例チップのクリックでグラフ表示をオン/オフ（下のテーブル左列と連動）
+                  </p>
+                </div>
+                <span id="since-news-badge" hidden class="font-label text-label-sm bg-marker-macro-container text-on-marker-macro-container px-gutter-sm py-gutter-xs rounded-sm border border-light-secondary" data-design-text-token="label-sm">
+                  表示中: 選択ニュース時点以降 (12/08〜)
+                </span>
+              </div>
+
+              <!-- Interactive Sector ETF Legend (判例オンオフ) -->
+              <div id="sector-legend" class="flex flex-wrap items-center gap-gutter-xs pt-gutter-xs" role="group" aria-label="セクターETF表示切替判例">
+                <button type="button" id="leg-SOXX" aria-pressed="true" onclick="toggleSector(&#39;SOXX&#39;)" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-sm border border-light-primary bg-inflow-container text-on-inflow-container font-mono text-mono-sm transition-colors duration-state-change">
+                  <span class="w-2.5 h-2.5 rounded-full bg-inflow inline-block"></span><span>SOXX 半導体</span>
+                </button>
+                <button type="button" id="leg-HACK" aria-pressed="true" onclick="toggleSector(&#39;HACK&#39;)" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-sm border border-light-primary bg-inflow-container text-on-inflow-container font-mono text-mono-sm transition-colors duration-state-change">
+                  <span class="w-2.5 h-2.5 rounded-full bg-light-primary inline-block"></span><span>HACK ｾｷｭﾘﾃｨ</span>
+                </button>
+                <button type="button" id="leg-XLK" aria-pressed="false" onclick="toggleSector(&#39;XLK&#39;)" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-sm border border-light-outline-variant bg-light-surface-container-low text-light-on-surface-variant font-mono text-mono-sm transition-colors duration-state-change">
+                  <span class="w-2.5 h-2.5 rounded-full bg-light-outline inline-block"></span><span>XLK BigTech</span>
+                </button>
+                <button type="button" id="leg-XLF" aria-pressed="false" onclick="toggleSector(&#39;XLF&#39;)" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-sm border border-light-outline-variant bg-light-surface-container-low text-light-on-surface-variant font-mono text-mono-sm transition-colors duration-state-change">
+                  <span class="w-2.5 h-2.5 rounded-full bg-light-outline inline-block"></span><span>XLF 金融</span>
+                </button>
+                <button type="button" id="leg-XLE" aria-pressed="false" onclick="toggleSector(&#39;XLE&#39;)" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-sm border border-light-outline-variant bg-light-surface-container-low text-light-on-surface-variant font-mono text-mono-sm transition-colors duration-state-change">
+                  <span class="w-2.5 h-2.5 rounded-full bg-light-outline inline-block"></span><span>XLE ｴﾈﾙｷﾞｰ</span>
+                </button>
+                <button type="button" id="leg-XLU" aria-pressed="true" onclick="toggleSector(&#39;XLU&#39;)" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-sm border border-outflow bg-outflow-container text-on-outflow-container font-mono text-mono-sm transition-colors duration-state-change">
+                  <span class="w-2.5 h-2.5 rounded-full bg-outflow inline-block"></span><span>XLU 公益</span>
+                </button>
+                <button type="button" id="leg-XLV" aria-pressed="false" onclick="toggleSector(&#39;XLV&#39;)" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-sm border border-light-outline-variant bg-light-surface-container-low text-light-on-surface-variant font-mono text-mono-sm transition-colors duration-state-change">
+                  <span class="w-2.5 h-2.5 rounded-full bg-light-outline inline-block"></span><span>XLV ﾍﾙｽｹｱ</span>
+                </button>
+                <button type="button" id="leg-XLI" aria-pressed="false" onclick="toggleSector(&#39;XLI&#39;)" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-sm border border-light-outline-variant bg-light-surface-container-low text-light-on-surface-variant font-mono text-mono-sm transition-colors duration-state-change">
+                  <span class="w-2.5 h-2.5 rounded-full bg-light-outline inline-block"></span><span>XLI 資本財</span>
+                </button>
+                <button type="button" id="leg-XLY" aria-pressed="false" onclick="toggleSector(&#39;XLY&#39;)" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-sm border border-light-outline-variant bg-light-surface-container-low text-light-on-surface-variant font-mono text-mono-sm transition-colors duration-state-change">
+                  <span class="w-2.5 h-2.5 rounded-full bg-light-outline inline-block"></span><span>XLY 消費財</span>
+                </button>
+                <button type="button" id="leg-2644" aria-pressed="true" onclick="toggleSector(&#39;2644&#39;)" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-sm border border-light-secondary bg-marker-macro-container text-on-marker-macro-container font-mono text-mono-sm transition-colors duration-state-change">
+                  <span class="w-2.5 h-2.5 rounded-full bg-marker-macro inline-block"></span><span>2644 日半導体</span>
+                </button>
+                <button type="button" id="leg-1615" aria-pressed="false" onclick="toggleSector(&#39;1615&#39;)" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-sm border border-light-outline-variant bg-light-surface-container-low text-light-on-surface-variant font-mono text-mono-sm transition-colors duration-state-change">
+                  <span class="w-2.5 h-2.5 rounded-full bg-light-outline inline-block"></span><span>1615 日銀行</span>
+                </button>
+              </div>
+            </header>
+
+            <!-- Unified 4-Band Synchronized SVG -->
+            <div class="w-full overflow-x-auto">
+              <svg viewBox="0 0 760 560" class="w-full h-auto min-w-[640px]" role="img" aria-label="マクロ4指標、個別ニュース時系列、マクロニュース時系列、セクターETF相対強弱の4段連動チャート">
+
+                <!-- Vertical Synchronized Guide Line across all 4 bands -->
+                <line id="active-guide-line" x1="590" y1="22" x2="590" y2="528" stroke="#9B4500" stroke-width="1.5" stroke-dasharray="4 4"></line>
+
+                <!-- ==================== BAND 1: マクロ4指標 (y: 22..172) ==================== -->
+                <text x="56" y="16" fill="#414844" font-family="BIZ UDPGothic, sans-serif" font-size="11" font-weight="700">1. マクロ4指標（主要指数推移）</text>
+                <line x1="56" y1="28" x2="670" y2="28" stroke="#E0E3E1" stroke-width="1"></line>
+                <line x1="56" y1="74" x2="670" y2="74" stroke="#E0E3E1" stroke-width="1"></line>
+                <line x1="56" y1="120" x2="670" y2="120" stroke="#E0E3E1" stroke-width="1"></line>
+                <line x1="56" y1="166" x2="670" y2="166" stroke="#C1C8C2" stroke-width="1"></line>
+                <line x1="56" y1="24" x2="56" y2="166" stroke="#C1C8C2" stroke-width="1"></line>
+
+                <!-- 4 Macro Index Lines -->
+                <!-- QQQ -->
+                <polyline fill="none" stroke="#145335" stroke-width="2" points="80,48 140,44 200,52 265,42 330,38 395,40 460,34 525,32 590,28 650,26 670,25"></polyline>
+                <text x="678" y="30" fill="#145335" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600">QQQ</text>
+
+                <!-- S&P 500 -->
+                <polyline fill="none" stroke="#012D1D" stroke-width="2" points="80,78 140,74 200,82 265,72 330,68 395,70 460,64 525,60 590,54 650,52 670,50"></polyline>
+                <text x="678" y="55" fill="#012D1D" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600">SP500</text>
+
+                <!-- N225 -->
+                <polyline fill="none" stroke="#9B4500" stroke-width="2" points="80,114 140,118 200,112 265,108 330,116 395,112 460,104 525,100 590,94 650,90 670,88"></polyline>
+                <text x="678" y="93" fill="#9B4500" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600">N225</text>
+
+                <!-- TOPIX -->
+                <polyline fill="none" stroke="#6E756F" stroke-width="2" points="80,146 140,144 200,148 265,142 330,144 395,140 460,136 525,134 590,130 650,128 670,126"></polyline>
+                <text x="678" y="131" fill="#414844" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600">TOPIX</text>
+
+                <!-- ==================== BAND 2: 個別ニュースの時系列 (y: 205..250) ==================== -->
+                <text x="56" y="198" fill="#414844" font-family="BIZ UDPGothic, sans-serif" font-size="11" font-weight="700">2. 個別ニュースの時系列</text>
+                <line x1="56" y1="224" x2="670" y2="224" stroke="#717973" stroke-width="1.5"></line>
+                <polygon points="670,220 678,224 670,228" fill="#717973"></polygon>
+                <text x="684" y="228" fill="#181C1B" font-family="BIZ UDPGothic, sans-serif" font-size="11" font-weight="700">個別ニュース</text>
+
+                <!-- Individual Marker 0: 11/17 コアウィーヴ社 資金繰り悪化 -->
+                <g class="cursor-pointer" onclick="selectNewsMarker(0)" role="button" tabindex="0" aria-label="11/17 コアウィーヴ社の資金繰り悪化">
+                  <circle cx="200" cy="224" r="7" fill="#012D1D" stroke="#FFFFFF" stroke-width="2"></circle>
+                  <circle id="ring-0" cx="200" cy="224" r="11" fill="none" stroke="#012D1D" stroke-width="1.5" opacity="0"></circle>
+                  <text x="200" y="244" text-anchor="middle" fill="#181C1B" font-family="BIZ UDPGothic, sans-serif" font-size="10">コアウィーヴ社 資金繰り悪化</text>
+                </g>
+
+                <!-- Individual Marker 1: 12/01 ハイパースケーラー投資増額 -->
+                <g class="cursor-pointer" onclick="selectNewsMarker(1)" role="button" tabindex="0" aria-label="12/01 ハイパースケーラーAI投資増額">
+                  <circle cx="460" cy="224" r="7" fill="#012D1D" stroke="#FFFFFF" stroke-width="2"></circle>
+                  <circle id="ring-1" cx="460" cy="224" r="11" fill="none" stroke="#012D1D" stroke-width="1.5" opacity="0"></circle>
+                  <text x="460" y="244" text-anchor="middle" fill="#181C1B" font-family="BIZ UDPGothic, sans-serif" font-size="10">AI設備投資増額</text>
+                </g>
+
+                <!-- Individual Marker 3: 12/11 セキュリティ大型契約 -->
+                <g class="cursor-pointer" onclick="selectNewsMarker(3)" role="button" tabindex="0" aria-label="12/11 セキュリティ大型契約">
+                  <circle cx="650" cy="224" r="7" fill="#012D1D" stroke="#FFFFFF" stroke-width="2"></circle>
+                  <circle id="ring-3" cx="650" cy="224" r="11" fill="none" stroke="#012D1D" stroke-width="1.5" opacity="0"></circle>
+                  <text x="650" y="244" text-anchor="middle" fill="#181C1B" font-family="BIZ UDPGothic, sans-serif" font-size="10">セキュリティ契約</text>
+                </g>
+
+                <!-- ==================== BAND 3: マクロニュースの時系列 (y: 270..315) ==================== -->
+                <text x="56" y="272" fill="#414844" font-family="BIZ UDPGothic, sans-serif" font-size="11" font-weight="700">3. マクロニュースの時系列</text>
+                <line x1="56" y1="296" x2="670" y2="296" stroke="#717973" stroke-width="1.5"></line>
+                <polygon points="670,292 678,296 670,300" fill="#717973"></polygon>
+                <text x="684" y="300" fill="#9B4500" font-family="BIZ UDPGothic, sans-serif" font-size="11" font-weight="700">マクロニュース</text>
+
+                <!-- Macro Marker 4: 11/14 米雇用統計 -->
+                <g class="cursor-pointer" onclick="selectNewsMarker(4)" role="button" tabindex="0" aria-label="11/14 米雇用統計">
+                  <circle cx="140" cy="296" r="7" fill="#9B4500" stroke="#FFFFFF" stroke-width="2"></circle>
+                  <circle id="ring-4" cx="140" cy="296" r="11" fill="none" stroke="#9B4500" stroke-width="1.5" opacity="0"></circle>
+                  <text x="140" y="316" text-anchor="middle" fill="#414844" font-family="BIZ UDPGothic, sans-serif" font-size="10">米雇用統計</text>
+                </g>
+
+                <!-- Macro Marker 5: 12/04 FRB政策金利 -->
+                <g class="cursor-pointer" onclick="selectNewsMarker(5)" role="button" tabindex="0" aria-label="12/04 FRB政策金利">
+                  <circle cx="510" cy="296" r="7" fill="#9B4500" stroke="#FFFFFF" stroke-width="2"></circle>
+                  <circle id="ring-5" cx="510" cy="296" r="11" fill="none" stroke="#9B4500" stroke-width="1.5" opacity="0"></circle>
+                  <text x="510" y="316" text-anchor="middle" fill="#414844" font-family="BIZ UDPGothic, sans-serif" font-size="10">FRB政策金利</text>
+                </g>
+
+                <!-- Macro Marker 2: 12/08 CPI鈍化 (Active Default) -->
+                <g class="cursor-pointer" onclick="selectNewsMarker(2)" role="button" tabindex="0" aria-label="12/08 CPI">
+                  <circle cx="590" cy="296" r="8" fill="#9B4500" stroke="#FFFFFF" stroke-width="2"></circle>
+                  <circle id="ring-2" cx="590" cy="296" r="13" fill="none" stroke="#9B4500" stroke-width="2" opacity="1"></circle>
+                  <text x="590" y="316" text-anchor="middle" fill="#9B4500" font-family="BIZ UDPGothic, sans-serif" font-size="10" font-weight="700">CPI</text>
+                </g>
+
+                <!-- ==================== BAND 4: 日米セクターETF相対強弱チャート (y: 350..528) ==================== -->
+                <text x="56" y="348" fill="#414844" font-family="BIZ UDPGothic, sans-serif" font-size="11" font-weight="700">4. 日米セクターETF 相対強弱（セクターETF / S&amp;P 500・TOPIX）</text>
+                <line x1="56" y1="364" x2="670" y2="364" stroke="#E0E3E1" stroke-width="1"></line>
+                <line x1="56" y1="405" x2="670" y2="405" stroke="#E0E3E1" stroke-width="1"></line>
+                <!-- Baseline 1.000 -->
+                <line x1="56" y1="446" x2="670" y2="446" stroke="#6E756F" stroke-width="1" stroke-dasharray="4 4"></line>
+                <line x1="56" y1="487" x2="670" y2="487" stroke="#E0E3E1" stroke-width="1"></line>
+                <line x1="56" y1="528" x2="670" y2="528" stroke="#C1C8C2" stroke-width="1"></line>
+                <line x1="56" y1="360" x2="56" y2="528" stroke="#C1C8C2" stroke-width="1"></line>
+
+                <!-- Y-Axis Labels -->
+                <text x="48" y="368" text-anchor="end" fill="#414844" font-family="JetBrains Mono, monospace" font-size="10">1.10</text>
+                <text x="48" y="409" text-anchor="end" fill="#414844" font-family="JetBrains Mono, monospace" font-size="10">1.05</text>
+                <text x="48" y="450" text-anchor="end" fill="#181C1B" font-family="JetBrains Mono, monospace" font-size="10" font-weight="600">1.00</text>
+                <text x="48" y="491" text-anchor="end" fill="#414844" font-family="JetBrains Mono, monospace" font-size="10">0.95</text>
+                <text x="48" y="532" text-anchor="end" fill="#414844" font-family="JetBrains Mono, monospace" font-size="10">0.90</text>
+
+                <!-- Post-News-Event Mask (dims pre-news region when '選択ニュース時点以降を表示' is active) -->
+                <rect id="since-news-mask" x="56" y="22" width="534" height="506" fill="#F1F4F2" opacity="0" pointer-events="none"></rect>
+
+                <!-- Sector Relative Curves (11 Toggleable ETFs) -->
+                <g id="line-SOXX">
+                  <polyline fill="none" stroke="#145335" stroke-width="2.5" points="80,456 140,446 200,468 265,442 330,428 395,432 460,408 510,398 590,378 650,370 670,368"></polyline>
+                  <text x="678" y="370" fill="#145335" font-family="JetBrains Mono, monospace" font-size="10" font-weight="700">SOXX</text>
+                </g>
+
+                <g id="line-HACK">
+                  <polyline fill="none" stroke="#012D1D" stroke-width="2" points="80,450 140,448 200,442 265,438 330,434 395,428 460,420 510,410 590,394 650,384 670,380"></polyline>
+                  <text x="678" y="383" fill="#012D1D" font-family="JetBrains Mono, monospace" font-size="10" font-weight="700">HACK</text>
+                </g>
+
+                <g id="line-2644">
+                  <polyline fill="none" stroke="#9B4500" stroke-width="2" points="80,452 140,450 200,458 265,446 330,438 395,434 460,424 510,414 590,398 650,390 670,392"></polyline>
+                  <text x="678" y="396" fill="#9B4500" font-family="JetBrains Mono, monospace" font-size="10" font-weight="700">2644</text>
+                </g>
+
+                <g id="line-XLK" style="display: none;">
+                  <polyline fill="none" stroke="#274E3D" stroke-width="2" points="80,444 140,440 200,446 265,436 330,430 395,426 460,416 510,412 590,404 650,400 670,402"></polyline>
+                  <text x="678" y="407" fill="#274E3D" font-family="JetBrains Mono, monospace" font-size="10" font-weight="700">XLK</text>
+                </g>
+
+                <g id="line-XLY" style="display: none;">
+                  <polyline fill="none" stroke="#57806B" stroke-width="1.8" points="80,446 140,444 200,440 265,434 330,432 395,428 460,426 510,422 590,416 650,414 670,415"></polyline>
+                  <text x="678" y="419" fill="#57806B" font-family="JetBrains Mono, monospace" font-size="10" font-weight="700">XLY</text>
+                </g>
+
+                <g id="line-XLI" style="display: none;">
+                  <polyline fill="none" stroke="#414844" stroke-width="1.8" points="80,442 140,436 200,438 265,436 330,440 395,438 460,434 510,432 590,430 650,428 670,428"></polyline>
+                  <text x="678" y="432" fill="#414844" font-family="JetBrains Mono, monospace" font-size="10" font-weight="700">XLI</text>
+                </g>
+
+                <g id="line-XLV" style="display: none;">
+                  <polyline fill="none" stroke="#717973" stroke-width="1.8" points="80,446 140,448 200,444 265,446 330,448 395,446 460,444 510,446 590,444 650,442 670,442"></polyline>
+                  <text x="678" y="446" fill="#717973" font-family="JetBrains Mono, monospace" font-size="10" font-weight="700">XLV</text>
+                </g>
+
+                <g id="line-XLF" style="display: none;">
+                  <polyline fill="none" stroke="#763300" stroke-width="1.8" points="80,440 140,424 200,422 265,430 330,436 395,442 460,448 510,454 590,462 650,466 670,468"></polyline>
+                  <text x="678" y="470" fill="#763300" font-family="JetBrains Mono, monospace" font-size="10" font-weight="700">XLF</text>
+                </g>
+
+                <g id="line-1615" style="display: none;">
+                  <polyline fill="none" stroke="#682C00" stroke-width="1.8" stroke-dasharray="3 2" points="80,438 140,428 200,426 265,434 330,442 395,448 460,456 510,462 590,472 650,478 670,480"></polyline>
+                  <text x="678" y="483" fill="#682C00" font-family="JetBrains Mono, monospace" font-size="10" font-weight="700">1615</text>
+                </g>
+
+                <g id="line-XLE" style="display: none;">
+                  <polyline fill="none" stroke="#9E6968" stroke-width="1.8" points="80,448 140,442 200,446 265,454 330,462 395,468 460,474 510,482 590,488 650,492 670,494"></polyline>
+                  <text x="678" y="497" fill="#9E6968" font-family="JetBrains Mono, monospace" font-size="10" font-weight="700">XLE</text>
+                </g>
+
+                <g id="line-XLU">
+                  <polyline fill="none" stroke="#BA1A1A" stroke-width="2" points="80,438 140,442 200,430 265,448 330,460 395,466 460,478 510,488 590,504 650,514 670,518"></polyline>
+                  <text x="678" y="520" fill="#BA1A1A" font-family="JetBrains Mono, monospace" font-size="10" font-weight="700">XLU</text>
+                </g>
+
+                <!-- Shared X-Axis Dates at Bottom -->
+                <text x="80" y="548" text-anchor="middle" fill="#414844" font-family="JetBrains Mono, monospace" font-size="11">11/10</text>
+                <text x="140" y="548" text-anchor="middle" fill="#414844" font-family="JetBrains Mono, monospace" font-size="11">11/14</text>
+                <text x="200" y="548" text-anchor="middle" fill="#414844" font-family="JetBrains Mono, monospace" font-size="11">11/17</text>
+                <text x="330" y="548" text-anchor="middle" fill="#414844" font-family="JetBrains Mono, monospace" font-size="11">11/24</text>
+                <text x="460" y="548" text-anchor="middle" fill="#414844" font-family="JetBrains Mono, monospace" font-size="11">12/01</text>
+                <text x="510" y="548" text-anchor="middle" fill="#414844" font-family="JetBrains Mono, monospace" font-size="11">12/04</text>
+                <text x="590" y="548" text-anchor="middle" fill="#414844" font-family="JetBrains Mono, monospace" font-size="11">12/08</text>
+                <text x="650" y="548" text-anchor="middle" fill="#414844" font-family="JetBrains Mono, monospace" font-size="11">12/11</text>
+              </svg>
+            </div>
+          </section>
+
+          <!-- セクター相対強弱一覧テーブル -->
+          <section aria-label="セクター相対強弱一覧" class="flex flex-col gap-gutter-md">
+            <div class="flex items-center justify-between gap-gutter-md">
+              <h2 id="table-title" class="font-headline text-headline-md text-light-on-surface" data-design-text-token="headline-md">
+                米国セクター相対強弱（セクターETF / S&amp;P 500）
+              </h2>
+              <span class="font-body text-body-sm text-light-on-surface-variant" data-design-text-token="body-sm">基準値 1.000 超＝市場平均より強い資金流入</span>
+            </div>
+
+            <!-- COMPONENT: table-standard -->
+            <div data-component-id="table-standard" data-component-type="table" data-component-variant="standard" class="w-full bg-light-surface-container-lowest border border-light-outline-variant rounded overflow-x-auto">
+              <table class="w-full border-collapse text-left">
+                <thead class="bg-light-surface-container-low border-b border-light-outline-variant">
+                  <tr>
+                    <th scope="col" class="px-gutter-md py-gutter-md text-light-on-surface-variant text-center">
+                      <span class="font-label text-label-sm" data-design-text-token="label-sm">表示</span>
+                    </th>
+                    <th scope="col" class="px-gutter-lg py-gutter-md text-light-on-surface-variant">
+                      <span class="font-label text-label-sm" data-design-text-token="label-sm">セクター / ETF</span>
+                    </th>
+                    <th scope="col" class="px-gutter-lg py-gutter-md text-light-on-surface-variant text-right">
+                      <span class="font-label text-label-sm" data-design-text-token="label-sm">相対比率</span>
+                    </th>
+                    <th scope="col" class="px-gutter-lg py-gutter-md text-light-on-surface-variant text-right">
+                      <span class="font-label text-label-sm" data-design-text-token="label-sm">週間変化</span>
+                    </th>
+                    <th scope="col" class="px-gutter-lg py-gutter-md text-light-on-surface-variant">
+                      <span class="font-label text-label-sm" data-design-text-token="label-sm">資金フロー判定</span>
+                    </th>
+                    <th scope="col" class="px-gutter-lg py-gutter-md text-light-on-surface-variant">
+                      <span class="font-label text-label-sm" data-design-text-token="label-sm">波及フェーズ</span>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody id="sector-table-body" class="divide-y divide-light-outline-variant">
+                  <tr class="hover:bg-light-surface-container-low transition-colors duration-state-change">
+                    <td class="px-gutter-md py-gutter-sm text-center">
+                      <input type="checkbox" id="chk-SOXX" checked onchange="toggleSector(&#39;SOXX&#39;)" aria-label="SOXXをグラフに表示" class="rounded-sm border-light-outline text-light-primary focus:ring-light-primary">
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm">
+                      <span class="font-body text-body-md text-light-on-surface" data-design-text-token="body-md">半導体 (SOXX / S&amp;P 500)</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm text-right">
+                      <span class="font-mono text-mono-md text-light-on-surface tabular-nums" data-design-text-token="mono-md">1.084</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm text-right">
+                      <span class="font-mono text-mono-md text-inflow tabular-nums" data-design-text-token="mono-md">+2.48%</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm">
+                      <span class="font-label text-label-sm bg-inflow-container text-on-inflow-container px-gutter-sm py-gutter-xs rounded-sm" data-design-text-token="label-sm">資金流入</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm">
+                      <span class="font-body text-body-sm text-light-on-surface-variant" data-design-text-token="body-sm">1次波及（主導）</span>
+                    </td>
+                  </tr>
+                  <tr class="hover:bg-light-surface-container-low transition-colors duration-state-change">
+                    <td class="px-gutter-md py-gutter-sm text-center">
+                      <input type="checkbox" id="chk-HACK" checked onchange="toggleSector(&#39;HACK&#39;)" aria-label="HACKをグラフに表示" class="rounded-sm border-light-outline text-light-primary focus:ring-light-primary">
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm">
+                      <span class="font-body text-body-md text-light-on-surface" data-design-text-token="body-md">セキュリティ (HACK / S&amp;P 500)</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm text-right">
+                      <span class="font-mono text-mono-md text-light-on-surface tabular-nums" data-design-text-token="mono-md">1.052</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm text-right">
+                      <span class="font-mono text-mono-md text-inflow tabular-nums" data-design-text-token="mono-md">+1.85%</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm">
+                      <span class="font-label text-label-sm bg-inflow-container text-on-inflow-container px-gutter-sm py-gutter-xs rounded-sm" data-design-text-token="label-sm">資金流入</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm">
+                      <span class="font-body text-body-sm text-light-on-surface-variant" data-design-text-token="body-sm">2次波及（加速中）</span>
+                    </td>
+                  </tr>
+                  <tr class="hover:bg-light-surface-container-low transition-colors duration-state-change">
+                    <td class="px-gutter-md py-gutter-sm text-center">
+                      <input type="checkbox" id="chk-2644" checked onchange="toggleSector(&#39;2644&#39;)" aria-label="2644をグラフに表示" class="rounded-sm border-light-outline text-light-primary focus:ring-light-primary">
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm">
+                      <span class="font-body text-body-md text-light-on-surface" data-design-text-token="body-md">日本半導体 (2644 / TOPIX)</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm text-right">
+                      <span class="font-mono text-mono-md text-light-on-surface tabular-nums" data-design-text-token="mono-md">1.046</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm text-right">
+                      <span class="font-mono text-mono-md text-inflow tabular-nums" data-design-text-token="mono-md">+1.64%</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm">
+                      <span class="font-label text-label-sm bg-inflow-container text-on-inflow-container px-gutter-sm py-gutter-xs rounded-sm" data-design-text-token="label-sm">資金流入</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm">
+                      <span class="font-body text-body-sm text-light-on-surface-variant" data-design-text-token="body-sm">2次波及（東京連動）</span>
+                    </td>
+                  </tr>
+                  <tr class="hover:bg-light-surface-container-low transition-colors duration-state-change">
+                    <td class="px-gutter-md py-gutter-sm text-center">
+                      <input type="checkbox" id="chk-XLK" onchange="toggleSector(&#39;XLK&#39;)" aria-label="XLKをグラフに表示" class="rounded-sm border-light-outline text-light-primary focus:ring-light-primary">
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm">
+                      <span class="font-body text-body-md text-light-on-surface" data-design-text-token="body-md">BigTech・情報技術 (XLK / S&amp;P 500)</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm text-right">
+                      <span class="font-mono text-mono-md text-light-on-surface tabular-nums" data-design-text-token="mono-md">1.031</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm text-right">
+                      <span class="font-mono text-mono-md text-inflow tabular-nums" data-design-text-token="mono-md">+1.12%</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm">
+                      <span class="font-label text-label-sm bg-inflow-container text-on-inflow-container px-gutter-sm py-gutter-xs rounded-sm" data-design-text-token="label-sm">資金流入</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm">
+                      <span class="font-body text-body-sm text-light-on-surface-variant" data-design-text-token="body-sm">1次波及（継続）</span>
+                    </td>
+                  </tr>
+                  <tr class="hover:bg-light-surface-container-low transition-colors duration-state-change">
+                    <td class="px-gutter-md py-gutter-sm text-center">
+                      <input type="checkbox" id="chk-XLY" onchange="toggleSector(&#39;XLY&#39;)" aria-label="XLYをグラフに表示" class="rounded-sm border-light-outline text-light-primary focus:ring-light-primary">
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm">
+                      <span class="font-body text-body-md text-light-on-surface" data-design-text-token="body-md">一般消費財 (XLY / S&amp;P 500)</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm text-right">
+                      <span class="font-mono text-mono-md text-light-on-surface tabular-nums" data-design-text-token="mono-md">1.022</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm text-right">
+                      <span class="font-mono text-mono-md text-inflow tabular-nums" data-design-text-token="mono-md">+0.78%</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm">
+                      <span class="font-label text-label-sm bg-inflow-container text-on-inflow-container px-gutter-sm py-gutter-xs rounded-sm" data-design-text-token="label-sm">資金流入</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm">
+                      <span class="font-body text-body-sm text-light-on-surface-variant" data-design-text-token="body-sm">2次波及（金利低下）</span>
+                    </td>
+                  </tr>
+                  <tr class="hover:bg-light-surface-container-low transition-colors duration-state-change">
+                    <td class="px-gutter-md py-gutter-sm text-center">
+                      <input type="checkbox" id="chk-XLI" onchange="toggleSector(&#39;XLI&#39;)" aria-label="XLIをグラフに表示" class="rounded-sm border-light-outline text-light-primary focus:ring-light-primary">
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm">
+                      <span class="font-body text-body-md text-light-on-surface" data-design-text-token="body-md">資本財・インフラ (XLI / S&amp;P 500)</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm text-right">
+                      <span class="font-mono text-mono-md text-light-on-surface tabular-nums" data-design-text-token="mono-md">1.012</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm text-right">
+                      <span class="font-mono text-mono-md text-inflow tabular-nums" data-design-text-token="mono-md">+0.42%</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm">
+                      <span class="font-label text-label-sm bg-inflow-container text-on-inflow-container px-gutter-sm py-gutter-xs rounded-sm" data-design-text-token="label-sm">資金流入</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm">
+                      <span class="font-body text-body-sm text-light-on-surface-variant" data-design-text-token="body-sm">3次波及（電力・建設）</span>
+                    </td>
+                  </tr>
+                  <tr class="hover:bg-light-surface-container-low transition-colors duration-state-change">
+                    <td class="px-gutter-md py-gutter-sm text-center">
+                      <input type="checkbox" id="chk-XLV" onchange="toggleSector(&#39;XLV&#39;)" aria-label="XLVをグラフに表示" class="rounded-sm border-light-outline text-light-primary focus:ring-light-primary">
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm">
+                      <span class="font-body text-body-md text-light-on-surface" data-design-text-token="body-md">ヘルスケア (XLV / S&amp;P 500)</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm text-right">
+                      <span class="font-mono text-mono-md text-light-on-surface tabular-nums" data-design-text-token="mono-md">1.002</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm text-right">
+                      <span class="font-mono text-mono-md text-light-on-surface-variant tabular-nums" data-design-text-token="mono-md">+0.08%</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm">
+                      <span class="font-label text-label-sm bg-light-surface-container text-light-on-surface-variant px-gutter-sm py-gutter-xs rounded-sm" data-design-text-token="label-sm">中立</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm">
+                      <span class="font-body text-body-sm text-light-on-surface-variant" data-design-text-token="body-sm">横ばい推移</span>
+                    </td>
+                  </tr>
+                  <tr class="hover:bg-light-surface-container-low transition-colors duration-state-change">
+                    <td class="px-gutter-md py-gutter-sm text-center">
+                      <input type="checkbox" id="chk-XLF" onchange="toggleSector(&#39;XLF&#39;)" aria-label="XLFをグラフに表示" class="rounded-sm border-light-outline text-light-primary focus:ring-light-primary">
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm">
+                      <span class="font-body text-body-md text-light-on-surface" data-design-text-token="body-md">金融・銀行 (XLF / S&amp;P 500)</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm text-right">
+                      <span class="font-mono text-mono-md text-light-on-surface tabular-nums" data-design-text-token="mono-md">0.986</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm text-right">
+                      <span class="font-mono text-mono-md text-outflow tabular-nums" data-design-text-token="mono-md">-0.74%</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm">
+                      <span class="font-label text-label-sm bg-outflow-container text-on-outflow-container px-gutter-sm py-gutter-xs rounded-sm" data-design-text-token="label-sm">資金流出</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm">
+                      <span class="font-body text-body-sm text-light-on-surface-variant" data-design-text-token="body-sm">3次波及（金利低下反応）</span>
+                    </td>
+                  </tr>
+                  <tr class="hover:bg-light-surface-container-low transition-colors duration-state-change">
+                    <td class="px-gutter-md py-gutter-sm text-center">
+                      <input type="checkbox" id="chk-1615" onchange="toggleSector(&#39;1615&#39;)" aria-label="1615をグラフに表示" class="rounded-sm border-light-outline text-light-primary focus:ring-light-primary">
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm">
+                      <span class="font-body text-body-md text-light-on-surface" data-design-text-token="body-md">日本銀行 (1615 / TOPIX)</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm text-right">
+                      <span class="font-mono text-mono-md text-light-on-surface tabular-nums" data-design-text-token="mono-md">0.974</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm text-right">
+                      <span class="font-mono text-mono-md text-outflow tabular-nums" data-design-text-token="mono-md">-0.96%</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm">
+                      <span class="font-label text-label-sm bg-outflow-container text-on-outflow-container px-gutter-sm py-gutter-xs rounded-sm" data-design-text-token="label-sm">資金流出</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm">
+                      <span class="font-body text-body-sm text-light-on-surface-variant" data-design-text-token="body-sm">米金利低下に伴う調整</span>
+                    </td>
+                  </tr>
+                  <tr class="hover:bg-light-surface-container-low transition-colors duration-state-change">
+                    <td class="px-gutter-md py-gutter-sm text-center">
+                      <input type="checkbox" id="chk-XLE" onchange="toggleSector(&#39;XLE&#39;)" aria-label="XLEをグラフに表示" class="rounded-sm border-light-outline text-light-primary focus:ring-light-primary">
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm">
+                      <span class="font-body text-body-md text-light-on-surface" data-design-text-token="body-md">エネルギー (XLE / S&amp;P 500)</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm text-right">
+                      <span class="font-mono text-mono-md text-light-on-surface tabular-nums" data-design-text-token="mono-md">0.961</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm text-right">
+                      <span class="font-mono text-mono-md text-outflow tabular-nums" data-design-text-token="mono-md">-1.18%</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm">
+                      <span class="font-label text-label-sm bg-outflow-container text-on-outflow-container px-gutter-sm py-gutter-xs rounded-sm" data-design-text-token="label-sm">資金流出</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm">
+                      <span class="font-body text-body-sm text-light-on-surface-variant" data-design-text-token="body-sm">原油軟調・グロースへ移動</span>
+                    </td>
+                  </tr>
+                  <tr class="hover:bg-light-surface-container-low transition-colors duration-state-change">
+                    <td class="px-gutter-md py-gutter-sm text-center">
+                      <input type="checkbox" id="chk-XLU" checked onchange="toggleSector(&#39;XLU&#39;)" aria-label="XLUをグラフに表示" class="rounded-sm border-light-outline text-light-primary focus:ring-light-primary">
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm">
+                      <span class="font-body text-body-md text-light-on-surface" data-design-text-token="body-md">公益事業 (XLU / S&amp;P 500)</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm text-right">
+                      <span class="font-mono text-mono-md text-light-on-surface tabular-nums" data-design-text-token="mono-md">0.942</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm text-right">
+                      <span class="font-mono text-mono-md text-outflow tabular-nums" data-design-text-token="mono-md">-1.68%</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm">
+                      <span class="font-label text-label-sm bg-outflow-container text-on-outflow-container px-gutter-sm py-gutter-xs rounded-sm" data-design-text-token="label-sm">資金流出</span>
+                    </td>
+                    <td class="px-gutter-lg py-gutter-sm">
+                      <span class="font-body text-body-sm text-light-on-surface-variant" data-design-text-token="body-sm">リスクオンによる資金移動元</span>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+
+        <!-- 右カラム (4/12)：選択ニュースの資金流出入＆波及インスペクタ -->
+        <aside aria-label="ニュース波及インスペクタ" class="lg:col-span-4 bg-light-surface-container-lowest border border-light-outline-variant rounded p-gutter-xl flex flex-col gap-gutter-lg">
+          <header class="flex flex-col gap-gutter-sm border-b border-light-outline-variant pb-gutter-md">
+            <div class="flex items-center justify-between gap-gutter-sm">
+              <span id="inspector-badge" class="font-label text-label-sm bg-marker-macro-container text-on-marker-macro-container px-gutter-sm py-gutter-xs rounded-sm" data-design-text-token="label-sm">マクロニュース</span>
+              <span id="inspector-date" class="font-mono text-mono-sm text-light-on-surface-variant tabular-nums" data-design-text-token="mono-sm">2026/12/08 22:30 JST</span>
+            </div>
+            <h2 id="inspector-title" class="font-headline text-headline-md text-light-on-surface text-balance" data-design-text-token="headline-md">
+              米CPI鈍化を受け長期金利が4.18%へ低下、グロース株へ資金回帰
+            </h2>
+            <p id="inspector-summary" class="font-body text-body-md text-light-on-surface-variant text-pretty" data-design-text-token="body-md">
+              コアCPIが市場予想を0.1pt下回ったことで、ディフェンシブセクター（公益・生活必需品）から半導体・BigTechへの機関投資家の資金ローテーションが鮮明化。
+            </p>
+          </header>
+
+          <!-- 資金流出入の判定サマリー -->
+          <div class="flex flex-col gap-gutter-sm">
+            <h3 class="font-label text-label-lg text-light-on-surface" data-design-text-token="label-lg">ニュース起因の資金流出入判定</h3>
+            <div class="grid grid-cols-1 gap-gutter-sm">
+              <div class="bg-inflow-container text-on-inflow-container rounded px-gutter-md py-gutter-sm flex items-center justify-between gap-gutter-sm">
+                <div class="flex items-center gap-gutter-xs">
+                  <span class="material-symbols-outlined text-[18px]" aria-hidden="true">trending_up</span>
+                  <span id="inspector-inflow-label" class="font-label text-label-sm" data-design-text-token="label-sm">流入: 半導体 (SOXX) / BigTech</span>
+                </div>
+                <span id="inspector-inflow-val" class="font-mono text-mono-sm tabular-nums" data-design-text-token="mono-sm">+2.48%</span>
+              </div>
+              <div class="bg-outflow-container text-on-outflow-container rounded px-gutter-md py-gutter-sm flex items-center justify-between gap-gutter-sm">
+                <div class="flex items-center gap-gutter-xs">
+                  <span class="material-symbols-outlined text-[18px]" aria-hidden="true">trending_down</span>
+                  <span id="inspector-outflow-label" class="font-label text-label-sm" data-design-text-token="label-sm">流出: 公益事業 (XLU) / 銀行</span>
+                </div>
+                <span id="inspector-outflow-val" class="font-mono text-mono-sm tabular-nums" data-design-text-token="mono-sm">-1.68%</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 段階的波及プロセス（1次 → 2次 → 3次） -->
+          <div class="flex flex-col gap-gutter-md">
+            <h3 class="font-label text-label-lg text-light-on-surface" data-design-text-token="label-lg">波及プロセス構造（1次 → 2次・3次）</h3>
+
+            <div class="bg-light-surface-container-low border border-light-outline-variant rounded p-gutter-md flex flex-col gap-gutter-xs">
+              <div class="flex items-center justify-between">
+                <span class="font-label text-label-sm text-light-primary" data-design-text-token="label-sm">1次波及（直接反応）</span>
+                <span id="wave1-sector" class="font-mono text-mono-sm text-light-on-surface" data-design-text-token="mono-sm">SOXX / XLK</span>
+              </div>
+              <p id="wave1-desc" class="font-body text-body-sm text-light-on-surface-variant text-pretty" data-design-text-token="body-sm">
+                金利低下による割引率改善を織り込み、半導体・AIインフラ銘柄へ真っ先に機関資金が流入。
+              </p>
+            </div>
+
+            <div class="bg-light-surface-container-low border border-light-outline-variant rounded p-gutter-md flex flex-col gap-gutter-xs">
+              <div class="flex items-center justify-between">
+                <span class="font-label text-label-sm text-light-secondary" data-design-text-token="label-sm">2次波及（連鎖反応）</span>
+                <span id="wave2-sector" class="font-mono text-mono-sm text-light-on-surface" data-design-text-token="mono-sm">HACK / 日本半導体装置</span>
+              </div>
+              <p id="wave2-desc" class="font-body text-body-sm text-light-on-surface-variant text-pretty" data-design-text-token="body-sm">
+                AI投資拡大の連想からサイバーセキュリティ(HACK)および日本の半導体製造装置セクターへ波及。
+              </p>
+            </div>
+
+            <div class="bg-light-surface-container-low border border-light-outline-variant rounded p-gutter-md flex flex-col gap-gutter-xs">
+              <div class="flex items-center justify-between">
+                <span class="font-label text-label-sm text-light-on-surface-variant" data-design-text-token="label-sm">3次波及（次の連想候補）</span>
+                <span id="wave3-sector" class="font-mono text-mono-sm text-light-on-surface" data-design-text-token="mono-sm">データセンター電力 / 非鉄</span>
+              </div>
+              <p id="wave3-desc" class="font-body text-body-sm text-light-on-surface-variant text-pretty" data-design-text-token="body-sm">
+                稼働率上昇に伴う電力網・電線・データセンター冷却インフラへの遅行波及を監視対象に設定。
+              </p>
+            </div>
+          </div>
+
+          <footer class="pt-gutter-md border-t border-light-outline-variant flex items-center justify-between gap-gutter-sm">
+            <!-- COMPONENT: button-primary -->
+            <a href="../scenario-database/ScenarioDatabase.html" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" class="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">database</span>
+              <span class="font-label text-label-lg" data-design-text-token="label-lg">この波及をシナリオDBへ記録</span>
+            </a>
+          </footer>
+        </aside>
+
+      </div>
+    </main>
+  </div>
+
+  <script>
+    const newsMarkers = [
+      {
+        x: 200,
+        y: 224,
+        color: '#012D1D',
+        badge: '個別企業・業界ニュース',
+        badgeClass: 'bg-light-primary-container text-light-on-primary-container',
+        date: '2026/11/17 07:15 JST',
+        title: 'コアウィーヴ社の資金繰り悪化報道により半導体セクターが一時調整',
+        summary: 'AIクラウド基盤企業の運転資金調達・資金繰り懸念を受け、半導体ETF(SOXX)が短期的にピークアウト気味の調整を記録。',
+        inflowLabel: '流入: 公益事業 (XLU) / 生活必需品',
+        inflowVal: '+1.35%',
+        outflowLabel: '流出: 半導体 (SOXX)',
+        outflowVal: '-2.10%',
+        wave1Sector: 'SOXX (一時調整)',
+        wave1Desc: '資金繰り懸念の当事者およびAIインフラ関連から短期資金が一時退避。',
+        wave2Sector: 'XLU / 銀行 (XLF)',
+        wave2Desc: 'リスク回避の受け皿としてディフェンシブ銘柄へ一時避難。',
+        wave3Sector: '大手クラウド・ファウンドリ',
+        wave3Desc: '財務基盤の強い大手への資金集中・押し目買い機会として記録。'
+      },
+      {
+        x: 460,
+        y: 224,
+        color: '#012D1D',
+        badge: '個別企業・業界ニュース',
+        badgeClass: 'bg-light-primary-container text-light-on-primary-container',
+        date: '2026/12/01 06:40 JST',
+        title: '米ハイパースケーラー3社が2027年AI設備投資計画を上方修正',
+        summary: 'データセンター向けGPUおよびネットワーク機器の発注見通しが引き上げられ、半導体相対強弱が1.000を明確に上抜け。',
+        inflowLabel: '流入: 半導体 (SOXX) / 情報技術',
+        inflowVal: '+2.95%',
+        outflowLabel: '流出: エネルギー (XLE)',
+        outflowVal: '-0.88%',
+        wave1Sector: 'SOXX / XLK',
+        wave1Desc: '演算チップおよび光トランシーバ関連へ強い実需資金が流入。',
+        wave2Sector: '日本半導体製造装置',
+        wave2Desc: '翌営業日の東京市場で前工程・後工程装置銘柄へ連鎖波及。',
+        wave3Sector: 'HACK (セキュリティ)',
+        wave3Desc: 'クラウドトラフィック増加に伴うゼロトラスト需要へ波及開始。'
+      },
+      {
+        x: 590,
+        y: 296,
+        color: '#9B4500',
+        badge: 'マクロニュース',
+        badgeClass: 'bg-marker-macro-container text-on-marker-macro-container',
+        date: '2026/12/08 22:30 JST',
+        title: '米CPI鈍化を受け長期金利が4.18%へ低下、グロース株へ資金回帰',
+        summary: 'コアCPIが市場予想を0.1pt下回ったことで、ディフェンシブセクター（公益・生活必需品）から半導体・BigTechへの機関投資家の資金ローテーションが鮮明化。',
+        inflowLabel: '流入: 半導体 (SOXX) / BigTech',
+        inflowVal: '+2.48%',
+        outflowLabel: '流出: 公益事業 (XLU) / 銀行',
+        outflowVal: '-1.68%',
+        wave1Sector: 'SOXX / XLK',
+        wave1Desc: '金利低下による割引率改善を織り込み、半導体・AIインフラ銘柄へ真っ先に機関資金が流入。',
+        wave2Sector: 'HACK / 日本半導体装置',
+        wave2Desc: 'AI投資拡大の連想からサイバーセキュリティ(HACK)および日本の半導体製造装置セクターへ波及。',
+        wave3Sector: 'データセンター電力 / 非鉄',
+        wave3Desc: '稼働率上昇に伴う電力網・電線・データセンター冷却インフラへの遅行波及を監視対象に設定。'
+      },
+      {
+        x: 650,
+        y: 224,
+        color: '#012D1D',
+        badge: '個別企業・業界ニュース',
+        badgeClass: 'bg-light-primary-container text-light-on-primary-container',
+        date: '2026/12/11 08:00 JST',
+        title: '大手セキュリティ企業の大型政府契約獲得で2次波及が加速',
+        summary: '半導体セクターの高値圏もみ合いの中、次なる資金の受け皿としてサイバーセキュリティETF(HACK)への資金流入が加速。',
+        inflowLabel: '流入: セキュリティ (HACK)',
+        inflowVal: '+1.85%',
+        outflowLabel: '流出: 銀行 (XLF)',
+        outflowVal: '-0.74%',
+        wave1Sector: 'HACK (セキュリティ)',
+        wave1Desc: '政府・大企業向け統合セキュリティ需要の確認によりソフトウェア群へ資金集中。',
+        wave2Sector: '国内SIer・セキュリティ関連',
+        wave2Desc: '日本市場のDX・防衛サイバー関連銘柄への連想買いが波及。',
+        wave3Sector: 'クラウド監視・認証SaaS',
+        wave3Desc: '中小型グロース株への資金循環の兆候としてWeekly監視リストへ追加。'
+      },
+      {
+        x: 140,
+        y: 296,
+        color: '#9B4500',
+        badge: 'マクロニュース',
+        badgeClass: 'bg-marker-macro-container text-on-marker-macro-container',
+        date: '2026/11/14 22:30 JST',
+        title: '米雇用統計の底堅い結果を受け、景気敏感・銀行株へ資金流入',
+        summary: '非農業部門雇用者数が予想を上回り、ソフトランディング期待から金融・資本財セクターが相対的に選好。',
+        inflowLabel: '流入: 銀行 (XLF) / 資本財',
+        inflowVal: '+1.62%',
+        outflowLabel: '流出: 公益事業 (XLU)',
+        outflowVal: '-0.95%',
+        wave1Sector: 'XLF / 日本銀行株',
+        wave1Desc: '金利高止まり観測により米銀・メガバンク株が先行上昇。',
+        wave2Sector: '半導体 (SOXX)',
+        wave2Desc: '景気後退懸念の後退を受け、数日遅れて半導体セクターへも資金回帰。',
+        wave3Sector: '日本輸出株（自動車・機械）',
+        wave3Desc: 'ドル高・円安基調の維持を背景に外需株へ波及。'
+      },
+      {
+        x: 510,
+        y: 296,
+        color: '#9B4500',
+        badge: 'マクロニュース',
+        badgeClass: 'bg-marker-macro-container text-on-marker-macro-container',
+        date: '2026/12/04 04:00 JST',
+        title: 'FRB政策金利据え置きと次回利下げ余地への言及',
+        summary: 'FOMC声明でインフレ鈍化への自信が示され、グロース・半導体セクターの上昇トレンドが加速。',
+        inflowLabel: '流入: 半導体 (SOXX) / NASDAQ',
+        inflowVal: '+2.14%',
+        outflowLabel: '流出: 公益事業 (XLU)',
+        outflowVal: '-1.12%',
+        wave1Sector: 'SOXX / QQQ',
+        wave1Desc: '金融緩和期待の再燃で高PERのAI・半導体銘柄に資金集中。',
+        wave2Sector: '日本グロース・半導体装置',
+        wave2Desc: '東京市場の半導体・精密機器セクターへ連動流入。',
+        wave3Sector: 'セキュリティ (HACK)',
+        wave3Desc: 'IT投資予算の拡大期待からソフトウェア・セキュリティへ波及。'
+      }
+    ];
+
+    let currentMarkerIdx = 2;
+    let sinceNewsMode = false;
+
+    const sectorState = {
+      SOXX: { on: true, activeClass: 'border-light-primary bg-inflow-container text-on-inflow-container', dotClass: 'bg-inflow' },
+      HACK: { on: true, activeClass: 'border-light-primary bg-inflow-container text-on-inflow-container', dotClass: 'bg-light-primary' },
+      '2644': { on: true, activeClass: 'border-light-secondary bg-marker-macro-container text-on-marker-macro-container', dotClass: 'bg-marker-macro' },
+      XLK: { on: false, activeClass: 'border-light-primary bg-inflow-container text-on-inflow-container', dotClass: 'bg-light-primary' },
+      XLY: { on: false, activeClass: 'border-light-primary bg-inflow-container text-on-inflow-container', dotClass: 'bg-inflow' },
+      XLI: { on: false, activeClass: 'border-light-primary bg-light-surface-container text-light-on-surface', dotClass: 'bg-light-on-surface' },
+      XLV: { on: false, activeClass: 'border-light-primary bg-light-surface-container text-light-on-surface', dotClass: 'bg-light-on-surface-variant' },
+      XLF: { on: false, activeClass: 'border-light-secondary bg-marker-macro-container text-on-marker-macro-container', dotClass: 'bg-marker-macro' },
+      '1615': { on: false, activeClass: 'border-light-secondary bg-marker-macro-container text-on-marker-macro-container', dotClass: 'bg-marker-macro' },
+      XLE: { on: false, activeClass: 'border-outflow bg-outflow-container text-on-outflow-container', dotClass: 'bg-outflow' },
+      XLU: { on: true, activeClass: 'border-outflow bg-outflow-container text-on-outflow-container', dotClass: 'bg-outflow' }
+    };
+
+    function toggleSector(code) {
+      const st = sectorState[code];
+      if (!st) return;
+      st.on = !st.on;
+
+      const lineEl = document.getElementById('line-' + code);
+      if (lineEl) {
+        lineEl.style.display = st.on ? 'inline' : 'none';
+      }
+
+      const chkEl = document.getElementById('chk-' + code);
+      if (chkEl) {
+        chkEl.checked = st.on;
+      }
+
+      const legEl = document.getElementById('leg-' + code);
+      if (legEl) {
+        legEl.setAttribute('aria-pressed', st.on ? 'true' : 'false');
+        const dot = legEl.querySelector('span:first-child');
+        if (st.on) {
+          legEl.className = 'inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-sm border font-mono text-mono-sm transition-colors duration-state-change ' + st.activeClass;
+          if (dot) dot.className = 'w-2.5 h-2.5 rounded-full inline-block ' + st.dotClass;
+        } else {
+          legEl.className = 'inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-sm border border-light-outline-variant bg-light-surface-container-low text-light-on-surface-variant font-mono text-mono-sm transition-colors duration-state-change';
+          if (dot) dot.className = 'w-2.5 h-2.5 rounded-full bg-light-outline inline-block';
+        }
+      }
+    }
+
+    function updatePeriodOptions() {
+      const unit = document.getElementById('period-unit').value;
+      const countSelect = document.getElementById('period-count');
+      const maxVal = unit === 'months' ? 12 : 10;
+      const prevVal = parseInt(countSelect.value, 10) || 1;
+      countSelect.innerHTML = '';
+      for (let i = 1; i <= maxVal; i++) {
+        const opt = document.createElement('option');
+        opt.value = String(i);
+        opt.textContent = String(i);
+        if (i === Math.min(prevVal, maxVal)) opt.selected = true;
+        countSelect.appendChild(opt);
+      }
+      applyPeriod();
+    }
+
+    function applyPeriod() {
+      const unit = document.getElementById('period-unit').value;
+      const count = document.getElementById('period-count').value;
+      const subtitle = document.getElementById('chart-subtitle');
+      subtitle.textContent = `表示期間: 直近 ${count} ${unit} ｜ 判例チップのクリックでグラフ表示をオン/オフ（下のテーブル左列と連動）`;
+    }
+
+    function toggleCalendar() {
+      const panel = document.getElementById('calendar-panel');
+      const btn = document.getElementById('btn-calendar-toggle');
+      const isHidden = panel.hasAttribute('hidden');
+      if (isHidden) {
+        panel.removeAttribute('hidden');
+        btn.setAttribute('aria-expanded', 'true');
+        btn.className = 'inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-primary bg-light-primary text-light-on-primary font-label text-label-sm transition-colors duration-state-change';
+      } else {
+        panel.setAttribute('hidden', '');
+        btn.setAttribute('aria-expanded', 'false');
+        btn.className = 'inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface hover:bg-light-surface-container-low font-label text-label-sm transition-colors duration-state-change';
+      }
+    }
+
+    function applyCalendarRange() {
+      const start = document.getElementById('cal-start').value;
+      const end = document.getElementById('cal-end').value;
+      document.getElementById('chart-subtitle').textContent = `カスタム期間: ${start} 〜 ${end} ｜ 判例チップのクリックでグラフ表示をオン/オフ`;
+      toggleCalendar();
+    }
+
+    function toggleSinceNews() {
+      sinceNewsMode = !sinceNewsMode;
+      const btn = document.getElementById('btn-since-news');
+      const badge = document.getElementById('since-news-badge');
+      const mask = document.getElementById('since-news-mask');
+      const m = newsMarkers[currentMarkerIdx];
+
+      btn.setAttribute('aria-pressed', sinceNewsMode ? 'true' : 'false');
+      if (sinceNewsMode) {
+        btn.className = 'inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-secondary bg-marker-macro text-on-marker-macro font-label text-label-sm transition-colors duration-state-change';
+        badge.removeAttribute('hidden');
+        badge.textContent = `表示中: 選択ニュース時点以降 (${m.date.slice(5, 10)}〜)`;
+        mask.setAttribute('width', String(Math.max(0, m.x - 56)));
+        mask.setAttribute('opacity', '0.78');
+      } else {
+        btn.className = 'inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border border-light-secondary bg-marker-macro-container text-on-marker-macro-container hover:bg-light-secondary-container font-label text-label-sm transition-colors duration-state-change';
+        badge.setAttribute('hidden', '');
+        mask.setAttribute('opacity', '0');
+      }
+    }
+
+    function selectNewsMarker(idx) {
+      const m = newsMarkers[idx];
+      if (!m) return;
+      currentMarkerIdx = idx;
+
+      const guide = document.getElementById('active-guide-line');
+      guide.setAttribute('x1', m.x);
+      guide.setAttribute('x2', m.x);
+      guide.setAttribute('stroke', m.color);
+
+      if (sinceNewsMode) {
+        const mask = document.getElementById('since-news-mask');
+        const badge = document.getElementById('since-news-badge');
+        mask.setAttribute('width', String(Math.max(0, m.x - 56)));
+        badge.textContent = `表示中: 選択ニュース時点以降 (${m.date.slice(5, 10)}〜)`;
+      }
+
+      for (let i = 0; i < newsMarkers.length; i++) {
+        const ring = document.getElementById('ring-' + i);
+        if (ring) ring.setAttribute('opacity', i === idx ? '1' : '0');
+      }
+
+      const badge = document.getElementById('inspector-badge');
+      badge.textContent = m.badge;
+      badge.className = 'font-label text-label-sm px-gutter-sm py-gutter-xs rounded-sm ' + m.badgeClass;
+
+      document.getElementById('inspector-date').textContent = m.date;
+      document.getElementById('inspector-title').textContent = m.title;
+      document.getElementById('inspector-summary').textContent = m.summary;
+      document.getElementById('inspector-inflow-label').textContent = m.inflowLabel;
+      document.getElementById('inspector-inflow-val').textContent = m.inflowVal;
+      document.getElementById('inspector-outflow-label').textContent = m.outflowLabel;
+      document.getElementById('inspector-outflow-val').textContent = m.outflowVal;
+
+      document.getElementById('wave1-sector').textContent = m.wave1Sector;
+      document.getElementById('wave1-desc').textContent = m.wave1Desc;
+      document.getElementById('wave2-sector').textContent = m.wave2Sector;
+      document.getElementById('wave2-desc').textContent = m.wave2Desc;
+      document.getElementById('wave3-sector').textContent = m.wave3Sector;
+      document.getElementById('wave3-desc').textContent = m.wave3Desc;
+    }
+
+    function switchMarket(market) {
+      const btnUS = document.getElementById('btn-market-us');
+      const btnJP = document.getElementById('btn-market-jp');
+      const chartTitle = document.getElementById('chart-title');
+      const tableTitle = document.getElementById('table-title');
+
+      if (market === 'US') {
+        btnUS.setAttribute('aria-pressed', 'true');
+        btnUS.className = 'inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded bg-light-primary text-light-on-primary transition-colors duration-state-change';
+        btnJP.setAttribute('aria-pressed', 'false');
+        btnJP.className = 'inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded bg-light-surface-container-lowest text-light-on-surface-variant border border-light-outline-variant hover:bg-light-surface-container-low transition-colors duration-state-change';
+        chartTitle.textContent = '日米マクロ4指標 × ニュース時系列 × セクターETF相対強弱（米国基準）';
+        tableTitle.textContent = '米国セクター相対強弱（セクターETF / S&P 500）';
+      } else {
+        btnJP.setAttribute('aria-pressed', 'true');
+        btnJP.className = 'inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded bg-light-primary text-light-on-primary transition-colors duration-state-change';
+        btnUS.setAttribute('aria-pressed', 'false');
+        btnUS.className = 'inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded bg-light-surface-container-lowest text-light-on-surface-variant border border-light-outline-variant hover:bg-light-surface-container-low transition-colors duration-state-change';
+        chartTitle.textContent = '日米マクロ4指標 × ニュース時系列 × セクターETF相対強弱（日本基準）';
+        tableTitle.textContent = '日本セクター相対強弱（セクターETF / TOPIX）';
+      }
+    }
+
+    function switchCycle(cycle) {
+      const btnDaily = document.getElementById('btn-cycle-daily');
+      const btnWeekly = document.getElementById('btn-cycle-weekly');
+      const unitSelect = document.getElementById('period-unit');
+      if (cycle === 'Daily') {
+        btnDaily.className = 'px-gutter-sm py-gutter-xs rounded border border-light-primary bg-light-primary-container text-light-on-primary-container font-label text-label-sm transition-colors duration-state-change';
+        btnWeekly.className = 'px-gutter-sm py-gutter-xs rounded border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface-variant hover:bg-light-surface-container-low font-label text-label-sm transition-colors duration-state-change';
+        unitSelect.value = 'days';
+      } else {
+        btnWeekly.className = 'px-gutter-sm py-gutter-xs rounded border border-light-primary bg-light-primary-container text-light-on-primary-container font-label text-label-sm transition-colors duration-state-change';
+        btnDaily.className = 'px-gutter-sm py-gutter-xs rounded border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface-variant hover:bg-light-surface-container-low font-label text-label-sm transition-colors duration-state-change';
+        unitSelect.value = 'weeks';
+      }
+      updatePeriodOptions();
+    }
+  </script>
+
+
+</body></html>

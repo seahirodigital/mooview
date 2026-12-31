@@ -2,9 +2,12 @@ import type {
   DisclosureApiSettings,
   DisclosureCompany,
   DisclosureListResponse,
+  DisclosureMlxPrompt,
+  DisclosurePriorityAnalysis,
   DisclosureSearchRefreshResult,
   DisclosureSettings,
   DisclosureSourceGroup,
+  DisclosureSummaryProvider,
   DisclosureSyncRunResult,
   DisclosureSyncStatus,
   DisclosureTag,
@@ -147,12 +150,29 @@ export async function setAllDisclosureCompanyNotifications(
   }));
 }
 
-export async function summarizeDisclosures(ids: number[]): Promise<{
-  results: Array<{ id: number; text?: string; model?: string; error?: string }>;
+export async function summarizeDisclosures(ids: number[], provider: DisclosureSummaryProvider = 'gemini'): Promise<{
+  provider?: DisclosureSummaryProvider;
+  results: Array<{ id: number; text?: string; model?: string; jobId?: number; status?: string; error?: string }>;
 }> {
   return readJson(await fetch('/api/disclosures/summaries', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ids }),
+    body: JSON.stringify({ ids, provider }),
+  }));
+}
+
+export async function fetchDisclosurePriorityAnalysis(): Promise<DisclosurePriorityAnalysis[]> {
+  return readJson<DisclosurePriorityAnalysis[]>(await fetch('/api/disclosures/priority-analysis'));
+}
+
+export async function fetchMlxPrompt(source: DisclosureSourceGroup): Promise<DisclosureMlxPrompt> {
+  return readJson<DisclosureMlxPrompt>(await fetch(`/api/disclosures/mlx/prompt?source=${source}`));
+}
+
+export async function saveMlxPrompt(source: DisclosureSourceGroup, text: string): Promise<DisclosureMlxPrompt> {
+  return readJson<DisclosureMlxPrompt>(await fetch('/api/disclosures/mlx/prompt', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ source, text }),
   }));
 }

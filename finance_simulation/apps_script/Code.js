@@ -10,6 +10,8 @@ const EDITABLE_SHEET_NAMES = [LEDGER_SHEET_NAME, CASHFLOW_SHEET_NAME];
 // 列見出し名（月列は月見出し）、行は同期用ID→行の名前で特定する。
 // 空行・空列の削除、行・列の挿入や並び替えがあっても壊れない。
 // 描画は値だけを書き換え、ユーザーの書式（配置・塗り等）は上書きしない。
+// ユーザーが入れた計算式（=SUM(...)等）は描画で上書きせず式を保持し、
+// 計算結果を手入力と同様にstateへ同期する。参照先が変われば結果も追随する。
 // 月次計画・設定JSONは可視タブに出さず、非表示シート「_MooView同期」の
 // state JSONで保持する（旧JSONセクションからの読み取り互換のみ残す）。
 // 家計CFの月次表はアプリ資産管理タブと同一構成。
@@ -281,12 +283,16 @@ function handleLedgerEdit(event) {
   if (!spreadsheet) return;
   const editedSheet = event.range.getSheet();
   const editedName = editedSheet.getName();
-  if (EDITABLE_SHEET_NAMES.indexOf(editedName) === -1) return;
+  // 計算式の参照先が他タブにある場合、その編集でも結果を同期する。
+  if (EDITABLE_SHEET_NAMES.indexOf(editedName) === -1
+    && (editedName === SYNC_SHEET_NAME || !hasFormulaCells_(spreadsheet))) return;
   const lock = LockService.getScriptLock();
   // ロックが取れないからと編集を取りこぼさない。待ってからシートを読み直す。
   lock.waitLock(30000);
   try {
     const syncFromSheet = function () {
+      // 参照先の編集で計算式の結果が変わった分まで読み戻す。
+      if (SpreadsheetApp.flush) SpreadsheetApp.flush();
       const current = readState_(spreadsheet);
       let state = refreshFromVisibleSheets_(spreadsheet, current);
       state = applyLedgerDeletion_(current, state);
@@ -299,7 +305,11 @@ function handleLedgerEdit(event) {
     // 編集値を戻して再度同期する（event.valueが編集直後の値）。
     if (event.value !== undefined && event.range.getNumRows() === 1 && event.range.getNumColumns() === 1) {
       const cell = editedSheet.getRange(event.range.getRow(), event.range.getColumn());
-      if (!cellValuesEqual_(cell.getValue(), event.value)) {
+      // 計算式を入れた編集ではevent.valueが式文字列になる場合があり、
+      // 計算結果と比べて「上書きされた」と誤判定して式を壊さない。
+      const editedFormula = (cell.getFormula && cell.getFormula())
+        || (typeof event.value === 'string' && event.value.indexOf('=') === 0);
+      if (!editedFormula && !cellValuesEqual_(cell.getValue(), event.value)) {
         cell.setValue(textGuardValue_(event.value));
         syncFromSheet();
       }
@@ -432,10 +442,37 @@ function mergePreservedState_(spreadsheet, state) {
 
 function writeState_(spreadsheet, state, preference) {
   const merged = mergePreservedState_(spreadsheet, state);
-  const normalized = synchronizeCurrentPlan_(reconcileState_(merged, preference || 'asset'));
+  let normalized = synchronizeCurrentPlan_(reconcileState_(merged, preference || 'asset'));
   writeLedgerSheet_(spreadsheet, normalized);
+  // 計算式セルがある場合、描画で参照先が変わると結果も変わる。
+  // 式の結果を正として一度だけ読み戻し、stateと表示を一致させる
+  // （アプリ側の古い値・株価再計算で式の結果を上書きしないため）。
+  if (hasFormulaCells_(spreadsheet)) {
+    if (SpreadsheetApp.flush) SpreadsheetApp.flush();
+    let refreshed = refreshFromVisibleSheets_(spreadsheet, normalized);
+    refreshed = applyLedgerDeletion_(normalized, refreshed);
+    const candidate = synchronizeCurrentPlan_(reconcileState_(refreshed, preference || 'asset'));
+    if (!sameState_(normalized, candidate)) {
+      writeLedgerSheet_(spreadsheet, candidate);
+      normalized = candidate;
+    }
+  }
   saveState_(spreadsheet, normalized);
   return normalized;
+}
+
+/** 可視タブにユーザーの計算式セルがあるか。 */
+function hasFormulaCells_(spreadsheet) {
+  return EDITABLE_SHEET_NAMES.some(function (name) {
+    const sheet = spreadsheet.getSheetByName(name);
+    if (!sheet || !sheet.getLastRow() || !sheet.getLastColumn()) return false;
+    return sheet.getRange(1, 1, sheet.getLastRow(), sheet.getLastColumn()).getFormulas()
+      .some(function (row) {
+        return (row || []).some(function (formula) {
+          return typeof formula === 'string' && formula.indexOf('=') === 0;
+        });
+      });
+  });
 }
 
 function actualMonths_(state) {
@@ -648,7 +685,7 @@ function readLedgerSection_(grid, sections, key, fallback, knownHeaders, expecte
     headerRow = fallback.headerRow; firstRow = fallback.firstRow; lastRow = fallback.lastRow;
   } else {
     return { headers: [], headerMap: {}, monthCols: [], rows: [], rowNums: [], headerRow: 0,
-      get: function () { return ''; } };
+      get: function () { return ''; }, hasFormula: function () { return false; } };
   }
   const headers = (grid[headerRow - 1] || []).map(function (value) { return normCellText_(value); });
   const headerMap = headerMapOf_(headers);
@@ -668,6 +705,9 @@ function readLedgerSection_(grid, sections, key, fallback, knownHeaders, expecte
       rows.push(row); rowNums.push(rowNum);
     }
   }
+  const formulaGrid = grid._formulas || [];
+  const rowNumByRow = new Map();
+  rows.forEach(function (row, index) { rowNumByRow.set(row, rowNums[index]); });
   return {
     headers: headers, headerMap: headerMap, monthCols: monthCols, rows: rows, rowNums: rowNums,
     headerRow: headerRow, firstRow: firstRow, lastRow: lastRow,
@@ -675,12 +715,39 @@ function readLedgerSection_(grid, sections, key, fallback, knownHeaders, expecte
       const col = headerMap[name];
       return col === undefined ? '' : row[col];
     },
+    // セルにユーザーの計算式が入っているか（列番号または列見出し名で指定）。
+    // 式の結果はgetValuesで読めるが、結果が前回値・計算値と一致していても
+    // シート所有の手入力として扱う判定に使う。
+    hasFormula: function (row, colOrName) {
+      const rowNum = rowNumByRow.get(row);
+      if (!rowNum) return false;
+      const col = typeof colOrName === 'number' ? colOrName : headerMap[colOrName];
+      if (col === undefined) return false;
+      const formula = (formulaGrid[rowNum - 1] || [])[col];
+      return typeof formula === 'string' && formula.indexOf('=') === 0;
+    },
   };
 }
-function sheetGrid_(sheet) {
+function sheetGrid_(sheet, includeFormulas) {
   const lastRow = sheet.getLastRow();
   const lastColumn = sheet.getLastColumn();
-  return lastRow && lastColumn ? sheet.getRange(1, 1, lastRow, lastColumn).getValues() : [];
+  if (!lastRow || !lastColumn) return [];
+  const range = sheet.getRange(1, 1, lastRow, lastColumn);
+  const grid = range.getValues();
+  // 計算式の有無を値グリッドと並行して持つ。描画で式を上書きしないため。
+  // 非表示のstate保存シートでは使わない（JSONは常に値で書く）。
+  if (includeFormulas) grid._formulas = range.getFormulas();
+  return grid;
+}
+/** 行挿入を値グリッドと計算式グリッドの両方へ反映する。 */
+function insertGridRow_(grid, index) {
+  grid.splice(index, 0, []);
+  if (grid._formulas) grid._formulas.splice(index, 0, []);
+}
+/** 列挿入を値グリッドと計算式グリッドの両方へ反映する。 */
+function insertGridColumn_(grid, index) {
+  grid.forEach(function (row) { row.splice(index, 0, ''); });
+  if (grid._formulas) grid._formulas.forEach(function (row) { row.splice(index, 0, ''); });
 }
 function lastNonEmptyRow_(grid) {
   for (let rowNum = grid.length; rowNum >= 1; rowNum -= 1) {
@@ -709,6 +776,10 @@ function textGuardValue_(value) {
 }
 /** 値だけを書く。変わっていないセルは書かない。書式には触れない。 */
 function setCellIfChanged_(sheet, grid, rowNum, colNum, value) {
+  // ユーザーの計算式セルは描画で上書きしない（式を保持し、結果を同期する）。
+  // 式を消して値・空にすれば通常の手入力・計算値の描画に戻る。
+  const formula = grid._formulas && (grid._formulas[rowNum - 1] || [])[colNum - 1];
+  if (typeof formula === 'string' && formula.indexOf('=') === 0) return false;
   const next = value === undefined || value === null ? '' : value;
   const current = grid[rowNum - 1] ? grid[rowNum - 1][colNum - 1] : '';
   if (cellValuesEqual_(current, next)) return false;
@@ -751,7 +822,7 @@ function writeLedgerSection_(sheet, grid, spec) {
   let headerRow = findHeaderRow_(grid, sections, spec.key, spec.headers);
   if (!headerRow) {
     sheet.insertRowsAfter(section.titleRow, 1);
-    grid.splice(section.titleRow, 0, []);
+    insertGridRow_(grid, section.titleRow);
     headerRow = section.titleRow + 1;
     spec.headers.forEach(function (header, index) {
       setCellIfChanged_(sheet, grid, headerRow, section.titleCol + index, header);
@@ -780,7 +851,7 @@ function writeLedgerSection_(sheet, grid, spec) {
       else if (headerMap['同期用ID'] !== undefined) insertCol = headerMap['同期用ID'] + 1;
       if (insertCol <= lastCol) {
         sheet.insertColumnsBefore(insertCol, 1);
-        grid.forEach(function (row) { row.splice(insertCol - 1, 0, ''); });
+        insertGridColumn_(grid, insertCol - 1);
       }
     }
     setCellIfChanged_(sheet, grid, headerRow, insertCol, header);
@@ -868,7 +939,7 @@ function writeLedgerSection_(sheet, grid, spec) {
       const hasNext = Object.keys(titles).some(function (key) { return titles[key].titleRow === nextTitleRow; });
       if (!hasNext) break;
       sheet.insertRowsBefore(nextTitleRow, 1);
-      grid.splice(nextTitleRow - 1, 0, []);
+      insertGridRow_(grid, nextTitleRow - 1);
       currentEnd += 1;
     }
     const orderedPlacements = spec.rows.map(function (_, index) { return headerRow + 1 + index; });
@@ -897,7 +968,9 @@ function writeLedgerSection_(sheet, grid, spec) {
       return !entry.matched && !entry.id && !entry.names.length
         && !Object.keys(mappedCols).some(function (col) {
           const value = (grid[entry.rowNum - 1] || [])[Number(col)];
-          return value !== '' && value !== null && value !== undefined;
+          const formula = grid._formulas && (grid._formulas[entry.rowNum - 1] || [])[Number(col)];
+          return (value !== '' && value !== null && value !== undefined)
+            || (typeof formula === 'string' && formula.indexOf('=') === 0);
         });
     })[0];
     if (blank) { blank.matched = true; placements[index] = blank.rowNum; return; }
@@ -909,7 +982,7 @@ function writeLedgerSection_(sheet, grid, spec) {
         return currentSections[key].titleRow === nextTitleRow;
       })) {
       sheet.insertRowsBefore(nextTitleRow, 1);
-      grid.splice(nextTitleRow - 1, 0, []);
+      insertGridRow_(grid, nextTitleRow - 1);
       placements[index] = nextTitleRow;
     } else {
       // 連続追加でも同じ行に重ならないよう、配置済みの最大行より下へ置く。
@@ -973,7 +1046,7 @@ function specRowFromArray_(headers, values, id, nameKeys) {
 
 function writeLedgerSheet_(spreadsheet, state) {
   const sheet = getOrCreateSheet_(spreadsheet, LEDGER_SHEET_NAME);
-  const grid = sheetGrid_(sheet);
+  const grid = sheetGrid_(sheet, true);
   const L = LEDGER_LAYOUT;
   // メタ行は名前（更新日時/revision）で探して値だけ更新する。
   let updatedAtCell = null; let revisionCell = null;
@@ -1034,7 +1107,7 @@ function writeLedgerSheet_(spreadsheet, state) {
     }),
   });
   const cashflowSheet = getOrCreateSheet_(spreadsheet, CASHFLOW_SHEET_NAME);
-  const cashflowGrid = sheetGrid_(cashflowSheet);
+  const cashflowGrid = sheetGrid_(cashflowSheet, true);
   const sharedMonths = sharedMonthColumns_(state);
   writeMonthlyMatrix_(cashflowSheet, cashflowGrid, state, sharedMonths);
   const months = sharedMonths.map(function (entry) { return entry.key; });
@@ -1546,6 +1619,12 @@ function readMonthlyMatrix_(grid, sections, result, previousState) {
       }
       if (!isSaneMonthValue_(value)) return;
       const num = number_(value);
+      if (section.hasFormula(row, entry.col)) {
+        // 計算式の結果は、基準額・前回表示と一致していてもシート所有の
+        // 単月上書きとして保持する（参照先変更で結果が追随するため）。
+        next[entry.key] = num;
+        return;
+      }
       if (prevDisplayed !== undefined && prevDisplayed !== '' && num === number_(prevDisplayed)) {
         // 未編集。既存の上書きだけ保持し、新規の凍結はしない。
         if (next[entry.key] !== undefined && number_(next[entry.key]) !== num) delete next[entry.key];
@@ -1589,6 +1668,11 @@ function readMonthlyMatrix_(grid, sections, result, previousState) {
         }
         if (!isSaneMonthValue_(value)) return;
         const num = number_(value);
+        if (section.hasFormula(row, entry.col)) {
+          // 合計等の計算行に式を入れた場合も手入力と同様に保持する。
+          nextManual[entry.key] = num;
+          return;
+        }
         if (prevDisplayed !== undefined && prevDisplayed !== '' && num === number_(prevDisplayed)) return;
         const computed = computedValues[entry.key];
         if (computed !== undefined && num === number_(computed)) delete nextManual[entry.key];
@@ -1725,11 +1809,11 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
   const result = normalizeState_(baseState);
   const sheet = spreadsheet.getSheetByName(LEDGER_SHEET_NAME);
   if (!sheet) return refreshFromLegacySheets_(spreadsheet, result);
-  const grid = sheetGrid_(sheet);
+  const grid = sheetGrid_(sheet, true);
   const sections = locateLedgerSections_(grid);
   const cashflowSheetForCheck = spreadsheet.getSheetByName(CASHFLOW_SHEET_NAME);
   const hasLedger = Object.keys(sections).length > 0
-    || !!(cashflowSheetForCheck && locateLedgerSections_(sheetGrid_(cashflowSheetForCheck)).monthly)
+    || !!(cashflowSheetForCheck && locateLedgerSections_(sheetGrid_(cashflowSheetForCheck, true)).monthly)
     || grid.some(function (row) {
     return (row || []).some(function (value) {
       return normCellText_(value).indexOf('finance_simulation') === 0;
@@ -1797,7 +1881,10 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
       // 現在評価額を手入力したら、その値を正とする（株価×保有枚数の自動
       // 再計算で上書きしない）。保有枚数・現在値だけを変えた場合は再計算に戻す。
       let amountIsManual = previous ? !!previous.amountIsManual : false;
-      if (previous && amountCell !== '' && amountCell !== null && amountCell !== undefined
+      if (assetSection.hasFormula(row, '現在評価額 (万円)')) {
+        // 現在評価額に計算式があれば結果を正とし、株価再計算で戻さない。
+        amountIsManual = true;
+      } else if (previous && amountCell !== '' && amountCell !== null && amountCell !== undefined
         && number_(amountCell) !== number_(previous.amount)) {
         amountIsManual = true;
       } else if (previous
@@ -1817,12 +1904,13 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
         note: get('備考'),
         linkedDividendId: normCellText_(get('同期用連携ID')) || (previous && previous.linkedDividendId) || '',
         amountIsManual: amountIsManual,
-        estimatedYieldIsManual: previous && number_(get('想定利回り')) !== number_(previous.estimatedYield)
+        estimatedYieldIsManual: assetSection.hasFormula(row, '想定利回り')
+          || (previous && number_(get('想定利回り')) !== number_(previous.estimatedYield))
           ? true : !!(previous && previous.estimatedYieldIsManual),
       });
       asset._shareCell = get('構成比');
       asset._orderCell = get('順序');
-      asset._amountEdited = !!(previous
+      asset._amountEdited = assetSection.hasFormula(row, '現在評価額 (万円)') || !!(previous
         && ((amountCell !== '' && amountCell !== null && amountCell !== undefined
             && number_(amountCell) !== number_(previous.amount))
           || ((amountCell === '' || amountCell === null || amountCell === undefined)
@@ -1897,7 +1985,9 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
       const divSharesCell = get('保有枚数/口数');
       const divPriceCell = get('現在値');
       let divAmountIsManual = previous ? !!previous.amountIsManual : false;
-      if (previous && investedCell !== '' && investedCell !== null && investedCell !== undefined
+      if (dividendSection.hasFormula(row, '投資額 (万円)')) {
+        divAmountIsManual = true;
+      } else if (previous && investedCell !== '' && investedCell !== null && investedCell !== undefined
         && number_(investedCell) !== number_(previous.investedAmount)) {
         divAmountIsManual = true;
       } else if (previous
@@ -1922,7 +2012,8 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
         note: get('備考'),
         linkedAssetId: normCellText_(get('同期用連携ID')) || (previous && previous.linkedAssetId) || '',
         amountIsManual: divAmountIsManual,
-        estimatedYieldIsManual: previous && number_(get('想定利回り')) !== number_(previous.estimatedYield)
+        estimatedYieldIsManual: dividendSection.hasFormula(row, '想定利回り')
+          || (previous && number_(get('想定利回り')) !== number_(previous.estimatedYield))
           ? true : !!(previous && previous.estimatedYieldIsManual),
       });
       // 計算列（税引後実質・月平均手取り・年額手取り）を書き換えたら連動させる。
@@ -1938,14 +2029,18 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
         const monthlyCell = get('月平均手取り');
         const annualCell = get('年額手取り');
         const netYieldCell = get('税引後実質');
+        // 計算列に式があれば、計算値と一致していても結果を手入力として保持する。
         if (monthlyCell !== '' && monthlyCell !== null && monthlyCell !== undefined
-          && Math.abs(number_(monthlyCell) - net.monthlyNet) > 0.05) {
+          && (dividendSection.hasFormula(row, '月平均手取り')
+            || Math.abs(number_(monthlyCell) - net.monthlyNet) > 0.05)) {
           stock.manualMonthlyDividend = number_(monthlyCell);
         } else if (annualCell !== '' && annualCell !== null && annualCell !== undefined
-          && Math.abs(number_(annualCell) - net.annualNet) > 0.05) {
+          && (dividendSection.hasFormula(row, '年額手取り')
+            || Math.abs(number_(annualCell) - net.annualNet) > 0.05)) {
           stock.manualMonthlyDividend = Math.round(number_(annualCell) / 12 * 10000) / 10000;
         } else if (netYieldCell !== '' && netYieldCell !== null && netYieldCell !== undefined
-          && Math.abs(number_(netYieldCell) - net.netYield) > 0.005) {
+          && (dividendSection.hasFormula(row, '税引後実質')
+            || Math.abs(number_(netYieldCell) - net.netYield) > 0.005)) {
           const taxFactor = stock.market === 'US'
             ? (1 - (stock.usTaxRate || 10) / 100) * (1 - (stock.jpTaxRate || 20) / 100)
             : (1 - (stock.jpTaxRate || 20) / 100);
@@ -1994,7 +2089,7 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
       && stock.amountIsManual === prevStock.amountIsManual) stock.amountIsManual = false;
   });
   const cashflowSheet = spreadsheet.getSheetByName(CASHFLOW_SHEET_NAME);
-  const cashflowGrid = cashflowSheet ? sheetGrid_(cashflowSheet) : [];
+  const cashflowGrid = cashflowSheet ? sheetGrid_(cashflowSheet, true) : [];
   const cashflowSections = locateLedgerSections_(cashflowGrid);
   if (cashflowSections.monthly) readMonthlyMatrix_(cashflowGrid, cashflowSections, result, baseState);
   else readMonthlyMatrix_(grid, sections, result, baseState); // 旧位置（finance_simulation内）互換
@@ -2081,6 +2176,11 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
         }
         if (!isSaneMonthValue_(value)) return;
         const num = number_(value);
+        if (sectionData.hasFormula(totalRow, entry.col)) {
+          // 月次合計に式を入れた場合も手入力と同様に保持する。
+          nextManual[entry.key] = num;
+          return;
+        }
         if (num === number_(prevDisplayed)) return;
         const computed = Object.keys(nextActuals).reduce(function (sum, stockId) {
           return sum + number_(nextActuals[stockId] && nextActuals[stockId][entry.key]);
@@ -2643,7 +2743,7 @@ function expenseFromRow_(row) {
 
 function writeTable_(spreadsheet, name, headers, rows) {
   const sheet = getOrCreateSheet_(spreadsheet, name);
-  const grid = sheetGrid_(sheet);
+  const grid = sheetGrid_(sheet, true);
   const values = [headers].concat(rows.map(function (row) {
     return headers.map(function (header) {
       const value = row[header];
@@ -2671,7 +2771,7 @@ function readTable_(spreadsheet, name) {
 
 function writeJsonSheet_(spreadsheet, name, value) {
   const sheet = getOrCreateSheet_(spreadsheet, name);
-  const grid = sheetGrid_(sheet);
+  const grid = sheetGrid_(sheet, true);
   setCellIfChanged_(sheet, grid, 1, 1, 'JSONを直接編集した場合は、必ず有効なJSON形式にしてください。');
   setCellIfChanged_(sheet, grid, 2, 1, JSON.stringify(value));
 }

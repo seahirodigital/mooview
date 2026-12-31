@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { DividendStock } from '../../types';
 import { EditableCell } from '../common/EditableCell';
+import { DividendActualsSection } from './DividendActualsSection';
 import { isJapaneseMutualFundCode, lookupYahooFinanceTicker } from '../../services/yahooFinance';
 import { Plus, Calendar, Sparkles, X } from 'lucide-react';
 
@@ -709,6 +710,8 @@ export const DividendTab: React.FC = () => {
       )}
 
       {/* Add Stock Modal */}
+      <DividendActualsSection />
+
       {showAddModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
           <div className={`p-6 w-full max-w-md border border-black/10 dark:border-white/10 shadow-2xl space-y-4 ${

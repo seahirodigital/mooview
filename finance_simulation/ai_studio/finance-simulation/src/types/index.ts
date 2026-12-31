@@ -1,4 +1,4 @@
-export type TabType = 'assets' | 'dividend' | 'simulation' | 'living';
+export type TabType = 'assets' | 'dividend' | 'living';
 
 // Living expense row
 export interface ExpenseItem {
@@ -157,3 +157,19 @@ export interface SimulationConfig {
   bearMaxReturnRate?: number;
   targetAmount?: number;
 }
+
+// 配当実績: 銘柄ID -> 'YYYY-MM' -> 実績額（万円、手入力）
+export type DividendActuals = Record<string, Record<string, number>>;
+
+// 月末固定スナップショット: 'YYYY-MM' -> 固定値。過去月はこれを表示し、
+// リアルタイム同期や現在値の変化では書き換えない。
+export interface MonthlySnapshot {
+  monthKey: string; // 'YYYY-MM'
+  frozenAt: string; // ISO日時
+  categoryTotals: Record<string, number>; // 万円（core_stocks等＋カスタム区分）
+  netWorth: number; // 万円
+  dividendActualTotal: number; // その月の配当実績合計（万円）
+  incomeTotal?: number; // 万円
+  expenseTotal?: number; // 万円
+}
+export type MonthlySnapshots = Record<string, MonthlySnapshot>;

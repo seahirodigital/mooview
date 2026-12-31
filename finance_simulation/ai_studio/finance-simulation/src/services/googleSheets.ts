@@ -7,7 +7,7 @@ export interface GoogleSheetsSyncConfig {
 }
 
 export const DEFAULT_SHEETS_CONFIG: GoogleSheetsSyncConfig = {
-  spreadsheetId: '',
+  spreadsheetId: '1UZMJo5BEIux1sQku5aMfDM2_DjYAlG1vHTfncVHc2n4',
   autoSync: true,
   lastSyncedAt: null,
 };
@@ -27,6 +27,8 @@ export interface FinanceSheetState {
   categoryOrder?: string[];
   assetTableLayout?: { columnOrder?: string[]; columnWidths?: Record<string, number> };
   customStyles?: { cells?: Record<string, unknown>; rows?: Record<string, unknown>; cols?: Record<string, unknown> };
+  dividendActuals?: Record<string, Record<string, number>>;
+  monthlySnapshots?: Record<string, unknown>;
 }
 
 export interface FinanceCloudSnapshot {

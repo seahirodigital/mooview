@@ -1,7 +1,7 @@
 import React from 'react';
 import { useApp } from '../context/AppContext';
 import { TabType } from '../types';
-import { TrendingUp, Coins, Landmark, Settings, Menu, RefreshCw } from 'lucide-react';
+import { Coins, Landmark, Settings, Menu, RefreshCw } from 'lucide-react';
 
 interface NavigationProps {
   onOpenSettings: (tab?: 'appearance' | 'sheets' | 'backup') => void;
@@ -14,7 +14,7 @@ export const Navigation: React.FC<NavigationProps> = ({ onOpenSettings, onOpenWo
 
   const isDark = theme === 'dark';
 
-  // Desktop tab order: 「資産管理」「配当」「試算」 (統合版)
+  // Desktop tab order: 「資産管理」「配当」
   const desktopNavItems: { id: TabType; label: string; icon: React.ReactNode; badge?: string }[] = [
     {
       id: 'assets',
@@ -27,21 +27,10 @@ export const Navigation: React.FC<NavigationProps> = ({ onOpenSettings, onOpenWo
       icon: <Coins className="w-4 h-4" />,
       badge: `${dividendCoverageRate.toFixed(0)}%`,
     },
-    {
-      id: 'simulation',
-      label: '試算',
-      icon: <TrendingUp className="w-4 h-4" />,
-      badge: 'S&P500',
-    },
   ];
 
-  // Mobile bottom footer order: 「試算」「配当」「資産管理」
+  // Mobile bottom footer order: 「配当」「資産管理」
   const mobileNavItems: { id: TabType; label: string; icon: React.ReactNode; badge?: string }[] = [
-    {
-      id: 'simulation',
-      label: '試算',
-      icon: <TrendingUp className="w-5 h-5" />,
-    },
     {
       id: 'dividend',
       label: '配当',
@@ -86,7 +75,7 @@ export const Navigation: React.FC<NavigationProps> = ({ onOpenSettings, onOpenWo
             </div>
           </div>
 
-          {/* Desktop Navigation Tabs: Order: 資産管理, 配当, 試算 */}
+          {/* Desktop Navigation Tabs: Order: 資産管理, 配当 */}
           <nav className={`hidden md:flex items-center border ${
             isDark ? 'bg-white/5 border-white/10' : 'bg-[#f5f5f7] border-black/5'
           }`}>
@@ -158,13 +147,13 @@ export const Navigation: React.FC<NavigationProps> = ({ onOpenSettings, onOpenWo
         </div>
       </header>
 
-      {/* Mobile Bottom Navigation Bar: Order: 試算, 配当, 資産管理 */}
+      {/* Mobile Bottom Navigation Bar: Order: 配当, 資産管理 */}
       <nav className={`md:hidden fixed bottom-0 left-0 right-0 z-40 backdrop-blur-xl border-t pb-safe transition-colors ${
         isDark
           ? 'bg-black/85 border-white/10 text-[#f5f5f7]'
           : 'bg-white/85 border-black/5 text-[#1d1d1f]'
       }`}>
-        <div className="grid grid-cols-3 items-center h-14 max-w-md mx-auto">
+        <div className="grid grid-cols-2 items-center h-14 max-w-md mx-auto">
           {mobileNavItems.map((item) => {
             const active = currentTab === item.id || (item.id === 'assets' && currentTab === 'living');
             return (

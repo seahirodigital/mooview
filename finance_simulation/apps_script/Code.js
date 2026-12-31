@@ -1,6 +1,31 @@
 const SYNC_SHEET_NAME = '_MooView同期';
 const TOKEN_PROPERTY_KEY = 'FINANCE_SIMULATION_SYNC_TOKEN';
-const EDITABLE_SHEET_NAMES = ['資産一覧', '配当一覧', '月次収支', '月次計画', '設定'];
+const NOTIFY_URL_PROPERTY_KEY = 'FINANCE_NOTIFY_URL';
+// 正本は finance_simulation 1枚タブ。既存の他タブ（高配当方針・配当履歴等）は触らない。
+const LEDGER_SHEET_NAME = 'finance_simulation';
+const EDITABLE_SHEET_NAMES = [LEDGER_SHEET_NAME];
+// finance_simulationタブの固定レイアウト（行は1始まり）。
+// 1:タイトル 2:メタ(revision/更新日時) 3:空行
+// 資産: 見出し4 / 列見出し5 / データ6-205
+// 配当銘柄: 見出し207 / 列見出し208 / データ209-308
+// 月次収支: 見出し310 / 列見出し311 / データ312-411
+// 配当実績: 見出し413 / 列見出し414(A=id,B=銘柄,C以降=YYYY-MM) / データ415-514
+// 月末固定: 見出し516 / 列見出し517 / データ518-617
+// 月次計画JSON: 見出し619 / A620にJSON
+// 設定JSON: 見出し622 / A623にJSON
+const LEDGER_LAYOUT = {
+  assets: { titleRow: 4, headerRow: 5, firstRow: 6, lastRow: 205,
+    headers: ['id', '区分', '資産名', 'ティッカー', '残高(万円)', '保有数', '平均取得単価', '現在値', '利回り(%)', '支払月', '支払日', '金融機関', 'メモ', 'linkedDividendId'] },
+  dividends: { titleRow: 207, headerRow: 208, firstRow: 209, lastRow: 308,
+    headers: ['id', 'ティッカー', '銘柄名', '市場', '投資額(万円)', '保有数', '平均取得単価', '現在値', '想定利回り(%)', '米税(%)', '日税(%)', '頻度', '支払月', '支払日', '手入力月額(万円)', '除外', 'メモ', 'linkedAssetId', '頻度ラベル'] },
+  cashflow: { titleRow: 310, headerRow: 311, firstRow: 312, lastRow: 411,
+    headers: ['type', 'id', '項目名', '分類', '月額(万円)', '繰り返し', 'メモ'] },
+  actuals: { titleRow: 413, headerRow: 414, firstRow: 415, lastRow: 514 },
+  snapshots: { titleRow: 516, headerRow: 517, firstRow: 518, lastRow: 617,
+    headers: ['月', '固定日時', 'コア株式(万円)', '高配当(万円)', '現金(万円)', 'その他(万円)', '純資産(万円)', '配当実績合計(万円)', '収入合計(万円)', '支出合計(万円)', '区分別JSON'] },
+  planJsonRow: 620,
+  settingsJsonRow: 623,
+};
 
 function configureFinanceSimulationSyncToken(token) {
   if (typeof token !== 'string' || token.length < 32) {
@@ -20,11 +45,10 @@ function doGet(event) {
     // 可視シート側で削除された行を先に両側へ反映してから再結合する。
     // 先にreconcileすると削除行が相手側から復活するため、この順序を固定する。
     let state = refreshFromVisibleSheets_(spreadsheet, current);
-    state = applyVisibleDeletion_(current, state, '資産一覧');
-    state = applyVisibleDeletion_(current, state, '配当一覧');
+    state = applyLedgerDeletion_(current, state);
     state = reconcileState_(state, 'asset');
     if (!sameState_(current, state)) writeState_(spreadsheet, state, 'asset');
-    return response_({ ok: true, state: state, message: 'スプレッドシートから最新データを読み込みました。' });
+    return response_({ ok: true, state: state, revision: revisionOf_(state), updatedAt: syncUpdatedAt_(spreadsheet), message: 'スプレッドシートから最新データを読み込みました。' });
   } catch (error) {
     return response_({ ok: false, error: error.message || String(error) });
   }
@@ -36,26 +60,111 @@ function doPost(event) {
     assertAuthorized_(request.token);
     if (request.action !== 'write') throw new Error('未対応の操作です。');
     const spreadsheet = SpreadsheetApp.openById(required_(request.spreadsheetId, 'スプレッドシートID'));
-    writeState_(spreadsheet, request.state || {}, 'asset');
-    return response_({ ok: true, message: 'Googleスプレッドシートへ保存しました。' });
+    const lock = LockService.getScriptLock();
+    lock.waitLock(20000);
+    try {
+      const written = writeState_(spreadsheet, request.state || {}, 'asset');
+      return response_({ ok: true, state: written, revision: revisionOf_(written), updatedAt: syncUpdatedAt_(spreadsheet), message: 'Googleスプレッドシートへ保存しました。' });
+    } finally { lock.releaseLock(); }
   } catch (error) {
     return response_({ ok: false, error: error.message || String(error) });
   }
 }
 
-/** シート上の直接編集を、Web・スマホと同じ連動処理へ通す。 */
-function onEdit(event) {
+/** finance_simulationタブの直接編集をstateへ読み戻し、Vercelへプッシュ通知する。
+ * UrlFetchAppを使うため単純トリガー(onEdit)ではなく、installFinanceTriggers()で
+ * 作成するインストール型トリガーから呼ばれる。 */
+function handleLedgerEdit(event) {
   const spreadsheet = event && event.source;
   if (!spreadsheet) return;
   const editedName = event.range.getSheet().getName();
   if (EDITABLE_SHEET_NAMES.indexOf(editedName) === -1) return;
-  const current = readState_(spreadsheet);
-  let state = refreshFromVisibleSheets_(spreadsheet, current);
-  state = applyVisibleDeletion_(current, state, editedName);
-  state = carryEditedHoldingValues_(current, state, editedName);
-  if (editedName === '月次計画') state = applyCurrentPlanToAssets_(state);
-  const preference = editedName === '配当一覧' ? 'dividend' : 'asset';
-  writeState_(spreadsheet, state, preference);
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) return;
+  try {
+    const current = readState_(spreadsheet);
+    let state = refreshFromVisibleSheets_(spreadsheet, current);
+    state = applyLedgerDeletion_(current, state);
+    state = carryEditedHoldingValues_(current, state, '資産一覧');
+    const written = writeState_(spreadsheet, state, 'asset');
+    notifyVercel_(written);
+  } finally { lock.releaseLock(); }
+}
+
+/** スプシ編集をVercelへ即通知する。URL未設定なら何もしない（定期再読込で追いつく）。 */
+function notifyVercel_(state) {
+  const url = PropertiesService.getScriptProperties().getProperty(NOTIFY_URL_PROPERTY_KEY);
+  if (!url) return;
+  const token = PropertiesService.getScriptProperties().getProperty(TOKEN_PROPERTY_KEY);
+  try {
+    UrlFetchApp.fetch(url, {
+      method: 'post',
+      contentType: 'application/json',
+      payload: JSON.stringify({ token: token, revision: revisionOf_(state) }),
+      muteHttpExceptions: true,
+    });
+  } catch (_) {}
+}
+
+/** 編集トリガーと月次固定トリガーを作成する（初回に1回だけ手動実行）。 */
+function installFinanceTriggers() {
+  const spreadsheet = SpreadsheetApp.getActive();
+  ScriptApp.getProjectTriggers().forEach(function (trigger) {
+    if (['handleLedgerEdit', 'freezeMonthEndSnapshot'].indexOf(trigger.getHandlerFunction()) >= 0) {
+      ScriptApp.deleteTrigger(trigger);
+    }
+  });
+  ScriptApp.newTrigger('handleLedgerEdit').forSpreadsheet(spreadsheet).onEdit().create();
+  ScriptApp.newTrigger('freezeMonthEndSnapshot').timeBased().onMonthDay(1).atHour(1).create();
+  return { installed: true };
+}
+
+function configureFinanceNotifyUrl(url) {
+  PropertiesService.getScriptProperties().setProperty(NOTIFY_URL_PROPERTY_KEY, String(url || ''));
+  return { configured: !!url };
+}
+
+/**
+ * 月末固定。月次トリガー（毎月1日）で実行すると前月分を固定する。
+ * 月末日に手動実行した場合は当月分を固定する。固定済みの月は上書きしない。
+ */
+function freezeMonthEndSnapshot() {
+  const spreadsheet = SpreadsheetApp.getActive();
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const state = refreshFromVisibleSheets_(spreadsheet, readState_(spreadsheet));
+    const now = new Date();
+    const target = now.getDate() === 1
+      ? new Date(now.getFullYear(), now.getMonth() - 1, 1)
+      : new Date(now.getFullYear(), now.getMonth(), 1);
+    const monthKey = target.getFullYear() + '-' + ('0' + (target.getMonth() + 1)).slice(-2);
+    if (state.monthlySnapshots[monthKey]) return { monthKey: monthKey, frozen: false, reason: 'already-frozen' };
+    const categoryTotals = {
+      core_stocks: totalForCategory_(state.assets, 'core_stocks'),
+      dividend_stocks: totalForCategory_(state.assets, 'dividend_stocks'),
+      cash: totalForCategory_(state.assets, 'cash'),
+      illiquid_other: totalForCategory_(state.assets, 'illiquid_other'),
+    };
+    state.customAssetCategories.forEach(function (category) {
+      if (category && category.id) categoryTotals[category.id] = totalForCategory_(state.assets, category.id);
+    });
+    const dividendActualTotal = Object.keys(state.dividendActuals).reduce(function (sum, stockId) {
+      return sum + number_(state.dividendActuals[stockId][monthKey]);
+    }, 0);
+    state.monthlySnapshots[monthKey] = {
+      monthKey: monthKey,
+      frozenAt: new Date().toISOString(),
+      categoryTotals: categoryTotals,
+      netWorth: Math.round(Object.keys(categoryTotals).reduce(function (sum, key) { return sum + categoryTotals[key]; }, 0) * 10) / 10,
+      dividendActualTotal: Math.round(dividendActualTotal * 100) / 100,
+      incomeTotal: Math.round(state.incomes.reduce(function (sum, item) { return sum + number_(item.amount); }, 0) * 10) / 10,
+      expenseTotal: Math.round(state.expenses.reduce(function (sum, item) { return sum + number_(item.amount); }, 0) * 10) / 10,
+    };
+    const written = writeState_(spreadsheet, state, 'asset');
+    notifyVercel_(written);
+    return { monthKey: monthKey, frozen: true };
+  } finally { lock.releaseLock(); }
 }
 
 function initializeFinanceSimulationSheet() {
@@ -66,36 +175,226 @@ function initializeFinanceSimulationSheet() {
 
 function writeState_(spreadsheet, state, preference) {
   const normalized = synchronizeCurrentPlan_(reconcileState_(normalizeState_(state), preference || 'asset'));
-  writeTable_(spreadsheet, '資産一覧', [
-    'id', 'linkedDividendId', 'category', 'name', 'ticker', 'amount', 'shares', 'averageCost', 'currentPrice', 'estimatedYield', 'payoutMonths', 'payoutDay', 'institution', 'note'
-  ], normalized.assets);
-  writeTable_(spreadsheet, '配当一覧', [
-    'id', 'linkedAssetId', 'ticker', 'name', 'market', 'investedAmount', 'shares', 'averageCost', 'currentPrice', 'estimatedYield', 'usTaxRate', 'jpTaxRate', 'frequency', 'customFrequencyLabel', 'payoutMonths', 'payoutDay', 'manualMonthlyDividend', 'excludeFromPortfolio', 'note'
-  ], normalized.dividendStocks);
-  const cashflowRows = normalized.incomes.map(function (item) {
-    return Object.assign({ type: 'income' }, item);
-  }).concat(normalized.expenses.map(function (item) {
-    return Object.assign({ type: 'expense' }, item);
-  }));
-  writeTable_(spreadsheet, '月次収支', ['type', 'id', 'name', 'category', 'amount', 'isRecurring', 'note'], cashflowRows);
-  writeJsonSheet_(spreadsheet, '月次計画', {
-    timelineColumns: normalized.timelineColumns,
-    monthlyOverrides: normalized.monthlyOverrides,
-    sicknessSchedule: normalized.sicknessSchedule,
-  });
-  writeJsonSheet_(spreadsheet, '設定', {
-    simulationConfig: normalized.simulationConfig,
-    customDividendFrequencies: normalized.customDividendFrequencies,
-    customAssetCategories: normalized.customAssetCategories,
-    customLabels: normalized.customLabels,
-    categoryOrder: normalized.categoryOrder,
-    assetTableLayout: normalized.assetTableLayout,
-    customStyles: normalized.customStyles,
-  });
+  writeLedgerSheet_(spreadsheet, normalized);
   saveState_(spreadsheet, normalized);
+  return normalized;
+}
+
+function actualMonths_(state) {
+  const months = {};
+  Object.keys(state.dividendActuals || {}).forEach(function (stockId) {
+    Object.keys(state.dividendActuals[stockId] || {}).forEach(function (monthKey) { months[monthKey] = true; });
+  });
+  const now = new Date();
+  for (let i = 11; i >= 0; i -= 1) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    months[d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2)] = true;
+  }
+  return Object.keys(months).sort().slice(-24);
+}
+
+function writeLedgerSheet_(spreadsheet, state) {
+  const sheet = getOrCreateSheet_(spreadsheet, LEDGER_SHEET_NAME);
+  sheet.clear();
+  const L = LEDGER_LAYOUT;
+  sheet.getRange(1, 1).setValue('finance_simulation（MooView家計簿・正本）');
+  sheet.getRange(1, 2).setValue('更新日時');
+  sheet.getRange(1, 3).setValue(new Date().toISOString());
+  sheet.getRange(1, 4).setValue('金額は万円。表の値を直接編集するとアプリへ同期します。id列は変更しないでください。');
+  sheet.getRange(2, 1).setValue('revision');
+  sheet.getRange(2, 2).setValue(revisionOf_(state));
+  sheet.getRange(1, 1, 1, 1).setFontWeight('bold').setFontSize(13);
+  writeLedgerSection_(sheet, L.assets, '【資産】', state.assets.map(function (a) {
+    return [a.id, a.category, a.name, a.ticker || '', a.amount, a.shares, a.averageCost, a.currentPrice,
+      a.estimatedYield, (a.payoutMonths || []).join(','), a.payoutDay, a.institution || '', a.note || '', a.linkedDividendId || ''];
+  }));
+  writeLedgerSection_(sheet, L.dividends, '【配当銘柄】', state.dividendStocks.map(function (d) {
+    return [d.id, d.ticker, d.name, d.market, d.investedAmount, d.shares, d.averageCost, d.currentPrice,
+      d.estimatedYield, d.usTaxRate, d.jpTaxRate, d.frequency || 'monthly', (d.payoutMonths || []).join(','),
+      d.payoutDay, d.manualMonthlyDividend, d.excludeFromPortfolio ? 'true' : '', d.note || '', d.linkedAssetId || '', d.customFrequencyLabel || ''];
+  }));
+  const cashflow = state.incomes.map(function (item) { return Object.assign({ type: 'income' }, item); })
+    .concat(state.expenses.map(function (item) { return Object.assign({ type: 'expense' }, item); }));
+  writeLedgerSection_(sheet, L.cashflow, '【月次収支】', cashflow.map(function (item) {
+    return [item.type, item.id, item.name, item.category, item.amount,
+      item.type === 'income' ? String(item.isRecurring !== false) : '', item.note || ''];
+  }));
+  const months = actualMonths_(state);
+  const actualLayout = Object.assign({}, L.actuals, { headers: ['id', '銘柄'].concat(months) });
+  writeLedgerSection_(sheet, actualLayout, '【配当実績】（万円・手入力）', state.dividendStocks.map(function (d) {
+    const byMonth = state.dividendActuals[d.id] || {};
+    return [d.id, (d.ticker || '') + ' ' + (d.name || '')].concat(months.map(function (m) {
+      return byMonth[m] === undefined ? '' : byMonth[m];
+    }));
+  }));
+  const snapshotRows = Object.keys(state.monthlySnapshots).sort().map(function (monthKey) {
+    const snap = state.monthlySnapshots[monthKey] || {};
+    const totals = snap.categoryTotals || {};
+    return [monthKey, snap.frozenAt || '', totals.core_stocks, totals.dividend_stocks, totals.cash,
+      totals.illiquid_other, snap.netWorth, snap.dividendActualTotal, snap.incomeTotal, snap.expenseTotal,
+      JSON.stringify(totals)];
+  });
+  writeLedgerSection_(sheet, L.snapshots, '【月末固定】（過去月は書き換わりません）', snapshotRows);
+  sheet.getRange(L.planJsonRow - 1, 1).setValue('【月次計画JSON】').setFontWeight('bold');
+  sheet.getRange(L.planJsonRow, 1).setValue(JSON.stringify({
+    timelineColumns: state.timelineColumns,
+    monthlyOverrides: state.monthlyOverrides,
+    sicknessSchedule: state.sicknessSchedule,
+  }));
+  sheet.getRange(L.settingsJsonRow - 1, 1).setValue('【設定JSON】').setFontWeight('bold');
+  sheet.getRange(L.settingsJsonRow, 1).setValue(JSON.stringify({
+    simulationConfig: state.simulationConfig,
+    customDividendFrequencies: state.customDividendFrequencies,
+    customAssetCategories: state.customAssetCategories,
+    customLabels: state.customLabels,
+    categoryOrder: state.categoryOrder,
+    assetTableLayout: state.assetTableLayout,
+    customStyles: state.customStyles,
+  }));
+  sheet.setFrozenRows(2);
+  sheet.setColumnWidth(1, 180);
+  sheet.setColumnWidth(2, 150);
+  sheet.setColumnWidth(3, 220);
+}
+
+function writeLedgerSection_(sheet, layout, title, rows) {
+  sheet.getRange(layout.titleRow, 1).setValue(title).setFontWeight('bold').setFontSize(12).setBackground('#dbeafe');
+  sheet.getRange(layout.headerRow, 1, 1, layout.headers.length).setValues([layout.headers])
+    .setFontWeight('bold').setBackground('#eff6ff');
+  const capacity = layout.lastRow - layout.firstRow + 1;
+  const limited = rows.slice(0, capacity);
+  if (!limited.length) return;
+  const values = limited.map(function (row) {
+    return layout.headers.map(function (_, index) {
+      const value = row[index];
+      return value === undefined || value === null ? '' : value;
+    });
+  });
+  sheet.getRange(layout.firstRow, 1, values.length, layout.headers.length).setValues(values);
+}
+
+function readLedgerSection_(sheet, layout) {
+  const count = layout.lastRow - layout.firstRow + 1;
+  const width = sheet.getLastColumn();
+  if (!width) return { headers: [], rows: [] };
+  const headers = sheet.getRange(layout.headerRow, 1, 1, width).getValues()[0].map(String);
+  const values = sheet.getRange(layout.firstRow, 1, count, width).getValues();
+  const rows = values.filter(function (row) {
+    return row.some(function (value) { return value !== ''; });
+  });
+  return { headers: headers, rows: rows };
 }
 
 function refreshFromVisibleSheets_(spreadsheet, baseState) {
+  const result = normalizeState_(baseState);
+  const sheet = spreadsheet.getSheetByName(LEDGER_SHEET_NAME);
+  const hasLedger = sheet && String(sheet.getRange(1, 1).getValue() || '').indexOf('finance_simulation') === 0;
+  if (!hasLedger) return refreshFromLegacySheets_(spreadsheet, result);
+  const L = LEDGER_LAYOUT;
+  const assets = readLedgerSection_(sheet, L.assets).rows;
+  if (assets.length) {
+    result.assets = assets.map(function (row) {
+      return assetFromRow_({
+        id: row[0], category: row[1], name: row[2], ticker: row[3], amount: row[4], shares: row[5],
+        averageCost: row[6], currentPrice: row[7], estimatedYield: row[8], payoutMonths: row[9],
+        payoutDay: row[10], institution: row[11], note: row[12], linkedDividendId: row[13],
+      });
+    });
+  }
+  const dividends = readLedgerSection_(sheet, L.dividends).rows;
+  if (dividends.length) {
+    result.dividendStocks = dividends.map(function (row) {
+      return dividendFromRow_({
+        id: row[0], ticker: row[1], name: row[2], market: row[3], investedAmount: row[4], shares: row[5],
+        averageCost: row[6], currentPrice: row[7], estimatedYield: row[8], usTaxRate: row[9], jpTaxRate: row[10],
+        frequency: row[11], payoutMonths: row[12], payoutDay: row[13], manualMonthlyDividend: row[14],
+        excludeFromPortfolio: row[15], note: row[16], linkedAssetId: row[17], customFrequencyLabel: row[18],
+      });
+    });
+  }
+  const cashflow = readLedgerSection_(sheet, L.cashflow).rows;
+  if (cashflow.length) {
+    const items = cashflow.map(function (row) {
+      return { type: row[0], id: row[1], name: row[2], category: row[3], amount: row[4], isRecurring: row[5], note: row[6] };
+    });
+    result.incomes = items.filter(function (row) { return row.type === 'income'; }).map(incomeFromRow_);
+    result.expenses = items.filter(function (row) { return row.type === 'expense'; }).map(expenseFromRow_);
+  }
+  const actuals = readLedgerSection_(sheet, L.actuals);
+  if (actuals.rows.length) {
+    const months = actuals.headers.slice(2);
+    const nextActuals = {};
+    actuals.rows.forEach(function (row) {
+      const stockId = String(row[0] || '');
+      if (!stockId) return;
+      const byMonth = {};
+      months.forEach(function (monthKey, index) {
+        const value = row[index + 2];
+        if (/^\d{4}-\d{2}$/.test(String(monthKey)) && value !== '' && value !== null && value !== undefined) {
+          byMonth[monthKey] = number_(value);
+        }
+      });
+      if (Object.keys(byMonth).length) nextActuals[stockId] = byMonth;
+    });
+    Object.keys(result.dividendActuals).forEach(function (stockId) {
+      nextActuals[stockId] = Object.assign({}, result.dividendActuals[stockId], nextActuals[stockId] || {});
+    });
+    result.dividendActuals = nextActuals;
+  }
+  const snapshots = readLedgerSection_(sheet, L.snapshots).rows;
+  snapshots.forEach(function (row) {
+    const monthKey = String(row[0] || '');
+    if (!/^\d{4}-\d{2}$/.test(monthKey) || result.monthlySnapshots[monthKey]) return;
+    let totals = {};
+    try { totals = JSON.parse(row[10] || '{}'); } catch (_) {}
+    result.monthlySnapshots[monthKey] = {
+      monthKey: monthKey, frozenAt: String(row[1] || ''),
+      categoryTotals: totals, netWorth: number_(row[6]),
+      dividendActualTotal: number_(row[7]), incomeTotal: optionalNumber_(row[8]),
+      expenseTotal: optionalNumber_(row[9]),
+    };
+  });
+  const plan = readLedgerJson_(sheet, L.planJsonRow);
+  const settings = readLedgerJson_(sheet, L.settingsJsonRow);
+  Object.assign(result, plan || {}, settings || {});
+  return normalizeState_(result);
+}
+
+function readLedgerJson_(sheet, row) {
+  const value = sheet.getRange(row, 1).getValue();
+  if (!value) return null;
+  try { return JSON.parse(value); } catch (_) { return null; }
+}
+
+function applyLedgerDeletion_(previous, next) {
+  const state = normalizeState_(next);
+  previous.assets.filter(function (asset) { return asset.category === 'dividend_stocks'; }).forEach(function (asset) {
+    if (!state.assets.some(function (candidate) { return candidate.id === asset.id; })) {
+      state.dividendStocks = state.dividendStocks.filter(function (stock) { return !sameHolding_(asset, stock); });
+    }
+  });
+  previous.dividendStocks.forEach(function (stock) {
+    if (!state.dividendStocks.some(function (candidate) { return candidate.id === stock.id; })) {
+      state.assets = state.assets.filter(function (asset) { return !sameHolding_(asset, stock); });
+    }
+  });
+  return state;
+}
+
+function revisionOf_(state) {
+  const digest = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256, JSON.stringify(normalizeState_(state)));
+  return digest.map(function (byte) {
+    return ('0' + (byte & 0xff).toString(16)).slice(-2);
+  }).join('').slice(0, 32);
+}
+
+function syncUpdatedAt_(spreadsheet) {
+  const sheet = spreadsheet.getSheetByName(SYNC_SHEET_NAME);
+  return sheet ? String(sheet.getRange('B1').getValue() || '') : '';
+}
+
+function refreshFromLegacySheets_(spreadsheet, baseState) {
   const result = normalizeState_(baseState);
   const assets = readTable_(spreadsheet, '資産一覧');
   const dividends = readTable_(spreadsheet, '配当一覧');
@@ -322,9 +621,16 @@ function synchronizeCurrentPlan_(state) {
     rentCumulativeByCol[column.id] = Math.round(accumulatedRent * 10) / 10;
   });
   let accumulatedCashflow = 0;
+  const nowForPlan = new Date();
+  const currentMonthKey = nowForPlan.getFullYear() * 12 + nowForPlan.getMonth();
+  const isPastColumn = function (column) {
+    return column && column.year && column.month
+      && (column.year * 12 + column.month - 1) < currentMonthKey;
+  };
   Object.keys(totals).forEach(function (rowId) {
     normalized.monthlyOverrides[rowId] = Object.assign({}, normalized.monthlyOverrides[rowId] || {}, {});
     normalized.timelineColumns.forEach(function (column, index) {
+      if (isPastColumn(column)) return;
       if (column && column.id && rowId !== 'prog_cash_pool') normalized.monthlyOverrides[rowId][column.id] = totals[rowId];
       if (column && column.id && rowId === 'prog_cash_pool') {
         if (index > (currentIndex >= 0 ? currentIndex : 0)) {
@@ -471,6 +777,8 @@ function normalizeState_(state) {
       columnOrder: Array.isArray(state.assetTableLayout.columnOrder) ? state.assetTableLayout.columnOrder : [],
       columnWidths: state.assetTableLayout.columnWidths && typeof state.assetTableLayout.columnWidths === 'object' ? state.assetTableLayout.columnWidths : {},
     } : { columnOrder: [], columnWidths: {} },
+    dividendActuals: state.dividendActuals && typeof state.dividendActuals === 'object' ? state.dividendActuals : {},
+    monthlySnapshots: state.monthlySnapshots && typeof state.monthlySnapshots === 'object' ? state.monthlySnapshots : {},
     customStyles: state.customStyles && typeof state.customStyles === 'object' ? {
       cells: state.customStyles.cells && typeof state.customStyles.cells === 'object' ? state.customStyles.cells : {},
       rows: state.customStyles.rows && typeof state.customStyles.rows === 'object' ? state.customStyles.rows : {},

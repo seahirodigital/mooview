@@ -14,6 +14,8 @@ import {
   CustomAssetCategory,
   BuiltInAssetCategory,
   AssetTableLayout,
+  DividendActuals,
+  MonthlySnapshots,
 } from '../types';
 import {
   INITIAL_EXPENSES,
@@ -140,6 +142,11 @@ interface AppContextType {
   setMonthlyOverrides: React.Dispatch<React.SetStateAction<Record<string, Record<string, number>>>>;
   updateMonthlyCell: (itemId: string, colId: string, amount: number, propagateToFuture?: boolean) => void;
   getMonthlyDividendForCol: (col: TimelineColumn) => number;
+
+  // 配当実績（銘柄ID -> 'YYYY-MM' -> 万円）と月末固定スナップショット
+  dividendActuals: DividendActuals;
+  updateDividendActual: (stockId: string, monthKey: string, amount: number | null) => void;
+  monthlySnapshots: MonthlySnapshots;
 
   // Custom styling (right-click color & font changes for cell/row/col)
   customStyles: CustomStylesState;
@@ -1316,6 +1323,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return {};
   });
 
+  const [dividendActuals, setDividendActuals] = useState<DividendActuals>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY + '_dividend_actuals');
+      return saved ? JSON.parse(saved) : {};
+    } catch { return {}; }
+  });
+  const [monthlySnapshots, setMonthlySnapshots] = useState<MonthlySnapshots>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY + '_monthly_snapshots');
+      return saved ? JSON.parse(saved) : {};
+    } catch { return {}; }
+  });
+
+  const updateDividendActual = (stockId: string, monthKey: string, amount: number | null) => {
+    setDividendActuals((previous) => {
+      const byMonth = { ...(previous[stockId] || {}) };
+      if (amount === null || !Number.isFinite(amount)) delete byMonth[monthKey];
+      else byMonth[monthKey] = Math.round(amount * 100) / 100;
+      const next = { ...previous, [stockId]: byMonth };
+      try { localStorage.setItem(STORAGE_KEY + '_dividend_actuals', JSON.stringify(next)); } catch {}
+      return next;
+    });
+  };
+
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY + '_timeline_columns_v3', JSON.stringify(timelineColumns));
@@ -1393,6 +1424,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return changed ? next : previous;
     });
   }, [assets, cashTotal, coreStocksTotal, customAssetCategories, dividendStocksTotal, expenses, illiquidTotal, timelineColumns, totalInvestedDividends]);
+
+  // 過去月は月末固定値として保存し、以後の同期・現在値変化で書き換えない。
+  // 固定が無い過去月は、既存の月次表の値から一度だけ固定を作る。
+  useEffect(() => {
+    const missing = timelineColumns.filter((column) =>
+      isPastTimelineColumn(column) && column.year && column.month
+      && !monthlySnapshots[`${column.year}-${String(column.month).padStart(2, '0')}`]);
+    if (missing.length === 0) return;
+    setMonthlySnapshots((previous) => {
+      const next = { ...previous };
+      let changed = false;
+      missing.forEach((column) => {
+        const monthKey = `${column.year}-${String(column.month).padStart(2, '0')}`;
+        if (next[monthKey]) return;
+        const categoryTotals: Record<string, number> = {};
+        const rowToCategory: Record<string, string> = {
+          prog_core_stocks: 'core_stocks',
+          prog_dividend_stocks: 'dividend_stocks',
+          prog_cash_pool: 'cash',
+          prog_illiquid: 'illiquid_other',
+        };
+        Object.entries(rowToCategory).forEach(([rowId, category]) => {
+          const value = monthlyOverrides[rowId]?.[column.id];
+          if (value !== undefined) categoryTotals[category] = value;
+        });
+        if (Object.keys(categoryTotals).length === 0) return;
+        const dividendActualTotal = Object.values(dividendActuals)
+          .reduce<number>((sum, byMonth) => sum + (Number((byMonth as Record<string, number>)[monthKey]) || 0), 0);
+        next[monthKey] = {
+          monthKey,
+          frozenAt: new Date().toISOString(),
+          categoryTotals,
+          netWorth: Math.round(Object.values(categoryTotals).reduce<number>((a, b) => a + Number(b), 0) * 10) / 10,
+          dividendActualTotal: Math.round(dividendActualTotal * 100) / 100,
+        };
+        changed = true;
+      });
+      if (changed) {
+        try { localStorage.setItem(STORAGE_KEY + '_monthly_snapshots', JSON.stringify(next)); } catch {}
+      }
+      return changed ? next : previous;
+    });
+  }, [timelineColumns, monthlyOverrides, monthlySnapshots, dividendActuals]);
 
   // Undo (Ctrl+Z) history stack
   interface HistorySnapshot {
@@ -1708,6 +1782,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       categoryOrder,
       assetTableLayout,
       customStyles,
+      dividendActuals,
+      monthlySnapshots,
     };
   };
 
@@ -1744,6 +1820,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       columnOrder: Array.isArray(data.assetTableLayout.columnOrder) ? data.assetTableLayout.columnOrder : [],
       columnWidths: data.assetTableLayout.columnWidths || {},
     });
+    if (data.dividendActuals && typeof data.dividendActuals === 'object') {
+      setDividendActuals(data.dividendActuals as DividendActuals);
+    }
+    if (data.monthlySnapshots && typeof data.monthlySnapshots === 'object') {
+      // 固定済みの過去月は、リモートの新しい値でも上書きしない（既存を優先）。
+      setMonthlySnapshots((previous) => ({
+        ...(data.monthlySnapshots as MonthlySnapshots),
+        ...previous,
+      }));
+    }
     if (data.customStyles) setCustomStyles({
       cells: data.customStyles.cells || {},
       rows: data.customStyles.rows || {},
@@ -1754,7 +1840,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // 通信中にも画面で編集されたかを判定するため、常に最新の元帳スナップショットを保持する。
   useEffect(() => {
     latestFinanceStateSnapshotRef.current = JSON.stringify(buildFinanceSheetState());
-  }, [assets, assetTableLayout, categoryOrder, customAssetCategories, customDividendFrequencies, customLabels, customStyles, dividendStocks, expenses, incomes, monthlyOverrides, sicknessSchedule, simulationConfig, timelineColumns]);
+  }, [assets, assetTableLayout, categoryOrder, customAssetCategories, customDividendFrequencies, customLabels, customStyles, dividendStocks, expenses, incomes, monthlyOverrides, sicknessSchedule, simulationConfig, timelineColumns, dividendActuals, monthlySnapshots]);
 
   const syncPushGoogleSheets = async (accessToken: string) => {
     const state = buildFinanceSheetState();
@@ -1835,14 +1921,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     let disposed = false;
     const load = async () => { if (!disposed) await refreshCloudData(); };
     void load();
-    const events = new EventSource('/api/finance-simulation/events');
-    events.addEventListener('revision', () => { void load(); });
-    events.onerror = () => { if (!disposed) setCloudSyncStatus('offline'); };
-    const fallback = window.setInterval(load, 30_000);
+    // Hobby枠配慮: SSE常時接続は使わない。表示中のみ20秒間隔で
+    // 軽量なrevision確認（GASを呼ばないnotify）を行い、変わった時だけ
+    // 本体を読み直す。通知を取りこぼしても5分間隔の再読込で追いつく。
+    let lastRevision = '';
+    const checkRevision = async () => {
+      if (disposed || document.visibilityState !== 'visible') return;
+      try {
+        const response = await fetch('/api/finance-simulation/notify', { cache: 'no-store' });
+        if (!response.ok) return;
+        const payload = await response.json().catch(() => ({}));
+        const revision = String(payload.revision || '');
+        if (revision && revision !== lastRevision) {
+          lastRevision = revision;
+          await load();
+        }
+      } catch {}
+    };
+    const notifyPoll = window.setInterval(checkRevision, 20_000);
+    const fallback = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void load();
+    }, 300_000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void checkRevision();
+    };
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       disposed = true;
-      events.close();
+      window.clearInterval(notifyPoll);
       window.clearInterval(fallback);
+      document.removeEventListener('visibilitychange', onVisible);
     };
   }, [refreshCloudData]);
 
@@ -1866,9 +1974,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } finally {
         autoSyncInFlightRef.current = false;
       }
-    }, 450);
+    }, 1200);
     return () => window.clearTimeout(timer);
-  }, [assets, assetTableLayout, categoryOrder, customAssetCategories, customDividendFrequencies, customLabels, customStyles, dividendStocks, expenses, incomes, monthlyOverrides, sheetsConfig.spreadsheetId, sicknessSchedule, simulationConfig, timelineColumns]);
+  }, [assets, assetTableLayout, categoryOrder, customAssetCategories, customDividendFrequencies, customLabels, customStyles, dividendStocks, expenses, incomes, monthlyOverrides, sheetsConfig.spreadsheetId, sicknessSchedule, simulationConfig, timelineColumns, dividendActuals, monthlySnapshots]);
 
   // Reset to initial spreadsheet defaults
   const resetToDefaults = () => {
@@ -1975,6 +2083,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setCategoryTotal,
         monthlyOverrides,
         setMonthlyOverrides,
+        dividendActuals,
+        updateDividendActual,
+        monthlySnapshots,
         updateMonthlyCell,
         getMonthlyDividendForCol,
         timelineColumns,

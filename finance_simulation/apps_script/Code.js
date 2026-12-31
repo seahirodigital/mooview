@@ -527,16 +527,19 @@ function setCellIfChanged_(sheet, grid, rowNum, colNum, value) {
 }
 /**
  * セクションを名前で照合して描画する。
- * spec: {key,title,headers,monthLabelToKey,nameHeaders,orderHeader,
+ * spec: {key,title,headers,expectedMonths:[{key,label}],nameHeaders,orderHeader,
  *        rows:[{id,nameKeys,cells:{見出し:値},monthCells:{YYYY-MM:値}}]}
+ * 月見出しは「10月」のように複数年で重なるため、ラベル→キーの対応表では
+ * 持たない（重なったラベルが後の年で上書きされ、列がずれる）。
  * 既存の列順・行順・書式はそのまま。不足する列は右端、不足する行は
  * セクション末尾へ足す。不要になった行は値だけ消す。
  */
 function writeLedgerSection_(sheet, grid, spec) {
-  const monthLabelToKey = spec.monthLabelToKey || {};
-  const expectedMonths = Object.keys(monthLabelToKey).map(function (label) {
-    return { key: monthLabelToKey[label], label: label };
+  const expectedMonths = spec.expectedMonths || Object.keys(spec.monthLabelToKey || {}).map(function (label) {
+    return { key: spec.monthLabelToKey[label], label: label };
   });
+  const monthHeaderLabels = {};
+  expectedMonths.forEach(function (entry) { monthHeaderLabels[entry.label] = true; });
   let sections = locateLedgerSections_(grid);
   let section = sections[spec.key];
   if (!section) {
@@ -570,9 +573,7 @@ function writeLedgerSection_(sheet, grid, spec) {
   let monthCols = resolveMonthColumns_(headers, expectedMonths);
   const monthColByKey = {};
   monthCols.forEach(function (entry) { monthColByKey[entry.key] = entry.col; });
-  spec.headers.forEach(function (header) {
-    const monthKey = monthLabelToKey[header];
-    if (monthKey ? monthColByKey[monthKey] !== undefined : headerMap[header] !== undefined) return;
+  const appendHeader = function (header) {
     let lastCol = 0;
     (grid[headerRow - 1] || []).forEach(function (value, col) {
       if (value !== '' && value !== null && value !== undefined) lastCol = col + 1;
@@ -581,7 +582,16 @@ function writeLedgerSection_(sheet, grid, spec) {
     headers = (grid[headerRow - 1] || []).map(function (value) { return normCellText_(value); });
     headerMap = headerMapOf_(headers);
     monthCols = resolveMonthColumns_(headers, expectedMonths);
+    Object.keys(monthColByKey).forEach(function (key) { delete monthColByKey[key]; });
     monthCols.forEach(function (entry) { monthColByKey[entry.key] = entry.col; });
+  };
+  spec.headers.forEach(function (header) {
+    if (monthHeaderLabels[header] || headerMap[header] !== undefined) return;
+    appendHeader(header);
+  });
+  // 月列は月キーごとに不足を判定する（同じ「10月」でも年が違えば別列）。
+  expectedMonths.forEach(function (entry) {
+    if (monthColByKey[entry.key] === undefined) appendHeader(entry.label);
   });
   // 既存行を同期用ID、次に名前で照合する。
   sections = locateLedgerSections_(grid);
@@ -625,10 +635,37 @@ function writeLedgerSection_(sheet, grid, spec) {
   // 不要になった行は値だけ消す（書式・対象外の列は残す）。
   const mappedCols = {};
   spec.headers.forEach(function (header) {
-    const monthKey = monthLabelToKey[header];
-    const col = monthKey ? monthColByKey[monthKey] : headerMap[header];
-    if (col !== undefined) mappedCols[col] = true;
+    if (monthHeaderLabels[header]) return;
+    if (headerMap[header] !== undefined) mappedCols[headerMap[header]] = true;
   });
+  monthCols.forEach(function (entry) { mappedCols[entry.col] = true; });
+  if (spec.enforceOrder) {
+    // 行順を仕様どおりに固定するセクション（配当実績: 証券会社→銘柄→月次合計）。
+    // 既存行の位置には依存せず、見出し行の次から順に値を書く。重複行や
+    // 余った行は値だけ消す（書式は残す）。不足する行は次セクションの前に足す。
+    let currentEnd = sectionEndRow_(grid, locateLedgerSections_(grid), spec.key);
+    while (headerRow + spec.rows.length > currentEnd) {
+      const nextTitleRow = currentEnd + 1;
+      const titles = locateLedgerSections_(grid);
+      const hasNext = Object.keys(titles).some(function (key) { return titles[key].titleRow === nextTitleRow; });
+      if (!hasNext) break;
+      sheet.insertRowsBefore(nextTitleRow, 1);
+      grid.splice(nextTitleRow - 1, 0, []);
+      currentEnd += 1;
+    }
+    const orderedPlacements = spec.rows.map(function (_, index) { return headerRow + 1 + index; });
+    for (let rowNum = headerRow + 1; rowNum <= currentEnd; rowNum += 1) {
+      if (orderedPlacements.indexOf(rowNum) >= 0) continue;
+      Object.keys(mappedCols).forEach(function (col) {
+        setCellIfChanged_(sheet, grid, rowNum, Number(col) + 1, '');
+      });
+    }
+    spec.rows.forEach(function (row, index) {
+      writeSpecRow_(sheet, grid, spec, orderedPlacements[index], headerMap, monthCols, row);
+    });
+    writeOrderValues_(sheet, grid, spec, orderedPlacements, headerMap);
+    return;
+  }
   existing.forEach(function (entry) {
     if (entry.matched) return;
     Object.keys(mappedCols).forEach(function (col) {
@@ -667,18 +704,19 @@ function writeLedgerSection_(sheet, grid, spec) {
   writeOrderValues_(sheet, grid, spec, placements, headerMap);
 }
 function writeSpecRow_(sheet, grid, spec, rowNum, headerMap, monthCols, row) {
-  const monthLabelToKey = spec.monthLabelToKey || {};
-  const monthColByKey = {};
-  monthCols.forEach(function (entry) { monthColByKey[entry.key] = entry.col; });
+  const monthHeaderLabels = {};
+  (spec.expectedMonths || []).forEach(function (entry) { monthHeaderLabels[entry.label] = true; });
   spec.headers.forEach(function (header) {
-    if (header === spec.orderHeader) return; // 順序は配置後に書く
-    const monthKey = monthLabelToKey[header];
-    const col = monthKey ? monthColByKey[monthKey] : headerMap[header];
+    if (header === spec.orderHeader || monthHeaderLabels[header]) return;
+    const col = headerMap[header];
     if (col === undefined) return;
-    const value = monthKey
-      ? (row.monthCells || {})[monthKey]
-      : (row.cells || {})[header];
+    const value = (row.cells || {})[header];
     setCellIfChanged_(sheet, grid, rowNum, col + 1, value === undefined ? '' : value);
+  });
+  // 月セルは月キーで特定した列へ書く（見出しラベルの重複に依存しない）。
+  monthCols.forEach(function (entry) {
+    const value = (row.monthCells || {})[entry.key];
+    setCellIfChanged_(sheet, grid, rowNum, entry.col + 1, value === undefined ? '' : value);
   });
 }
 function writeOrderValues_(sheet, grid, spec, placements, headerMap) {
@@ -779,8 +817,7 @@ function writeLedgerSheet_(spreadsheet, state) {
   writeMonthlyMatrix_(cashflowSheet, sheetGrid_(cashflowSheet), state);
   const months = actualMonths_(state);
   const actualHeaders = ['銘柄'].concat(months).concat(['同期用ID']);
-  const actualMonthLabelToKey = {};
-  months.forEach(function (month) { actualMonthLabelToKey[month] = month; });
+  const actualExpectedMonths = months.map(function (month) { return { key: month, label: month }; });
   const actualSeries = DIVIDEND_ACTUAL_BROKERS.map(function (broker) {
     return { id: broker.id, label: broker.label, nameKeys: [broker.label] };
   }).concat(state.dividendStocks.map(function (d) {
@@ -806,7 +843,7 @@ function writeLedgerSheet_(spreadsheet, state) {
     cells: { '銘柄': '月次合計', '同期用ID': 'row_dividend_actual_total' }, monthCells: totalMonthCells });
   writeLedgerSection_(sheet, grid, {
     key: 'actuals', title: '【配当実績（手入力・万円）】', headers: actualHeaders,
-    monthLabelToKey: actualMonthLabelToKey, nameHeaders: ['銘柄'], rows: actualRows,
+    expectedMonths: actualExpectedMonths, nameHeaders: ['銘柄'], rows: actualRows, enforceOrder: true,
   });
   const snapshotRows = Object.keys(state.monthlySnapshots).sort().map(function (monthKey) {
     const snap = state.monthlySnapshots[monthKey] || {};
@@ -857,27 +894,78 @@ function isPastColumn_(column) {
 
 function round1_(value) { return Math.round(number_(value) * 10) / 10; }
 
+/**
+ * アプリ AppContext calculatedDividends と同一の集計。
+ * 同じティッカーが複数行（証券会社別）あっても銘柄単位で1つにまとめ、
+ * 投資額は資産側の全行を合算する。行ごとに合算額を数えると二重計上になる
+ * （例: 5G・FIDELITYがSBI/松井の2行ずつあると高配当合計が膨らむ）。
+ */
+function calculatedDividends_(state) {
+  const groups = {};
+  const order = [];
+  (state.dividendStocks || []).forEach(function (stock) {
+    const key = holdingKey_(stock);
+    if (!groups[key]) { groups[key] = []; order.push(key); }
+    groups[key].push(stock);
+  });
+  return order.map(function (key) {
+    const group = groups[key];
+    const stock = group.filter(function (item) { return item.market !== 'OTHER'; })[0] || group[0];
+    const groupIds = {};
+    group.forEach(function (item) { groupIds[item.id] = true; });
+    const matching = (state.assets || []).filter(function (asset) {
+      return groupIds[asset.linkedDividendId || '']
+        || (normalizeTicker_(asset.ticker) && normalizeTicker_(asset.ticker) === normalizeTicker_(stock.ticker))
+        || (!normalizeTicker_(asset.ticker)
+          && String(asset.name || '').replace(/[\s()（）]/g, '').toUpperCase()
+            === String(stock.name || '').replace(/[\s()（）]/g, '').toUpperCase());
+    });
+    const aggregated = matching.length
+      ? round1_(matching.reduce(function (sum, asset) { return sum + number_(asset.amount); }, 0))
+      : Math.max.apply(null, group.map(function (item) { return number_(item.investedAmount); }).concat([0]));
+    const assetYieldRow = matching.filter(function (asset) { return number_(asset.estimatedYield) > 0; })[0];
+    const effective = Object.assign({}, stock, {
+      investedAmount: aggregated,
+      estimatedYield: stock.estimatedYieldIsManual
+        ? stock.estimatedYield
+        : number_(stock.estimatedYield) > 0 ? stock.estimatedYield
+          : (assetYieldRow ? assetYieldRow.estimatedYield : 0),
+    });
+    let annualNet; let monthlyNet; let netYield;
+    if (effective.manualMonthlyDividend !== undefined && number_(effective.manualMonthlyDividend) > 0) {
+      monthlyNet = number_(effective.manualMonthlyDividend);
+      annualNet = monthlyNet * 12;
+      netYield = effective.investedAmount > 0 ? (annualNet / effective.investedAmount) * 100 : 0;
+    } else {
+      const grossYield = number_(effective.estimatedYield);
+      netYield = effective.market === 'US'
+        ? grossYield * (1 - (effective.usTaxRate || 10) / 100) * (1 - (effective.jpTaxRate || 20) / 100)
+        : grossYield * (1 - (effective.jpTaxRate || 20) / 100);
+      annualNet = effective.investedAmount * (netYield / 100);
+      monthlyNet = annualNet / 12;
+    }
+    return {
+      stock: effective,
+      netYield: Math.round(netYield * 100) / 100,
+      annualNet: round1_(annualNet),
+      monthlyNet: round1_(monthlyNet),
+    };
+  });
+}
+
 /** アプリ totalInvestedDividends と同一: 除外指定銘柄を除く投資額合計。 */
 function investedDividendsTotal_(state) {
-  return round1_(state.dividendStocks
-    .filter(function (stock) { return !stock.excludeFromPortfolio; })
-    .reduce(function (sum, stock) {
-      const matching = state.assets.filter(function (asset) {
-        return asset.linkedDividendId === stock.id
-          || (normalizeTicker_(asset.ticker) && normalizeTicker_(asset.ticker) === normalizeTicker_(stock.ticker));
-      });
-      const amount = matching.length
-        ? matching.reduce(function (assetSum, asset) { return assetSum + number_(asset.amount); }, 0)
-        : number_(stock.investedAmount);
-      return sum + amount;
-    }, 0));
+  return round1_(calculatedDividends_(state)
+    .filter(function (item) { return !item.stock.excludeFromPortfolio; })
+    .reduce(function (sum, item) { return sum + number_(item.stock.investedAmount); }, 0));
 }
 
 /** アプリ getMonthlyDividendForCol と同一: 支払月のみ年額手取り/支払回数。 */
 function dividendForColumn_(state, column) {
   const month = (column && column.month) || 1;
   let sum = 0;
-  state.dividendStocks.forEach(function (stock) {
+  calculatedDividends_(state).forEach(function (item) {
+    const stock = item.stock;
     const months = Array.isArray(stock.payoutMonths) && stock.payoutMonths.length
       ? stock.payoutMonths
       : stock.frequency === 'semi_annual' ? [6, 12]
@@ -885,11 +973,9 @@ function dividendForColumn_(state, column) {
           : stock.frequency === 'annual' ? [12]
             : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
     if (months.indexOf(month) < 0) return;
-    if (stock.manualMonthlyDividend !== undefined && number_(stock.manualMonthlyDividend) > 0) {
-      sum += number_(stock.manualMonthlyDividend);
-    } else {
-      sum += dividendNet_(stock).annualNet / months.length;
-    }
+    sum += number_(stock.manualMonthlyDividend) > 0
+      ? number_(stock.manualMonthlyDividend)
+      : item.annualNet / months.length;
   });
   return round1_(sum);
 }
@@ -1049,14 +1135,15 @@ function writeMonthlyMatrix_(sheet, grid, state) {
   const monthHeaders = matrix.columns.map(function (column) {
     return labelFor_(state, 'header_month_' + column.id, column.label);
   });
-  const monthLabelToKey = {};
-  matrix.columns.forEach(function (column, index) { monthLabelToKey[monthHeaders[index]] = column.id; });
+  const expectedMonths = matrix.columns.map(function (column, index) {
+    return { key: column.id, label: monthHeaders[index] };
+  });
   const headers = [labelFor_(state, 'header_category', '区分'), labelFor_(state, 'header_name', '項目名')]
     .concat(monthHeaders)
     .concat(MONTHLY_SYNC_HEADERS);
   writeLedgerSection_(sheet, grid, {
     key: 'monthly', title: '【家計CFの月次表】', headers: headers,
-    monthLabelToKey: monthLabelToKey,
+    expectedMonths: expectedMonths,
     nameHeaders: [labelFor_(state, 'header_name', '項目名')],
     rows: matrix.rows.map(function (row) {
       const monthCells = {};
@@ -1692,26 +1779,8 @@ function synchronizeCurrentPlan_(state) {
 }
 
 function totalMonthlyDividend_(assets, stocks) {
-  return Math.round(stocks.reduce(function (sum, stock) {
-    const matchingAssets = assets.filter(function (asset) {
-      return (
-        asset.linkedDividendId === stock.id
-        || normalizeTicker_(asset.ticker) === normalizeTicker_(stock.ticker)
-        || (!normalizeTicker_(asset.ticker) && String(asset.name || '').replace(/[\s()（）]/g, '').toUpperCase() === String(stock.name || '').replace(/[\s()（）]/g, '').toUpperCase())
-      );
-    });
-    const investedAmount = matchingAssets.length
-      ? matchingAssets.reduce(function (assetSum, asset) { return assetSum + number_(asset.amount); }, 0)
-      : number_(stock.investedAmount);
-    const grossYield = number_(stock.estimatedYield);
-    if (stock.manualMonthlyDividend !== undefined && number_(stock.manualMonthlyDividend) > 0) {
-      return sum + number_(stock.manualMonthlyDividend);
-    }
-    const netYield = stock.market === 'US'
-      ? grossYield * (1 - number_(stock.usTaxRate || 10) / 100) * (1 - number_(stock.jpTaxRate || 20) / 100)
-      : grossYield * (1 - number_(stock.jpTaxRate || 20) / 100);
-    return sum + investedAmount * (netYield / 100) / 12;
-  }, 0) * 10) / 10;
+  return round1_(calculatedDividends_({ assets: assets, dividendStocks: stocks })
+    .reduce(function (sum, item) { return sum + item.monthlyNet; }, 0));
 }
 
 function monthlySurplusForColumn_(state, column) {
@@ -1731,29 +1800,7 @@ function monthlySurplusForColumn_(state, column) {
 }
 
 function totalDividendForMonth_(assets, stocks, month) {
-  return stocks.reduce(function (sum, stock) {
-    const payoutMonths = Array.isArray(stock.payoutMonths) && stock.payoutMonths.length
-      ? stock.payoutMonths
-      : stock.frequency === 'semi_annual' ? [6, 12]
-        : stock.frequency === 'quarterly' ? [3, 6, 9, 12]
-          : stock.frequency === 'annual' ? [12]
-            : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
-    if (month && payoutMonths.indexOf(month) < 0) return sum;
-    const matchingAssets = assets.filter(function (asset) {
-      return asset.linkedDividendId === stock.id
-        || normalizeTicker_(asset.ticker) === normalizeTicker_(stock.ticker)
-        || (!normalizeTicker_(asset.ticker) && String(asset.name || '').replace(/[\s()（）]/g, '').toUpperCase() === String(stock.name || '').replace(/[\s()（）]/g, '').toUpperCase());
-    });
-    const investedAmount = matchingAssets.length
-      ? matchingAssets.reduce(function (assetSum, asset) { return assetSum + number_(asset.amount); }, 0)
-      : number_(stock.investedAmount);
-    if (stock.manualMonthlyDividend !== undefined && number_(stock.manualMonthlyDividend) > 0) return sum + number_(stock.manualMonthlyDividend);
-    const grossYield = number_(stock.estimatedYield);
-    const netYield = stock.market === 'US'
-      ? grossYield * (1 - number_(stock.usTaxRate || 10) / 100) * (1 - number_(stock.jpTaxRate || 20) / 100)
-      : grossYield * (1 - number_(stock.jpTaxRate || 20) / 100);
-    return sum + (investedAmount * (netYield / 100)) / payoutMonths.length;
-  }, 0);
+  return dividendForColumn_({ assets: assets, dividendStocks: stocks }, { month: month || 1 });
 }
 
 function applyCurrentPlanToAssets_(state) {

@@ -12,6 +12,48 @@ export const DEFAULT_SHEETS_CONFIG: GoogleSheetsSyncConfig = {
   lastSyncedAt: null,
 };
 
+// 旧台帳（移行前）のスプレッドシート。端末の保存設定に残っていると
+// 実績の無い旧シートを読み続けてしまうため、正本へ自動で移行する。
+const LEGACY_SPREADSHEET_IDS = new Set([
+  '1RTOkvn7eV6ddcvGEPIgPYRgHqkVEswUZ6avz_FV6P3A',
+]);
+
+export function normalizeSheetsConfig(saved: unknown): GoogleSheetsSyncConfig {
+  const config = saved && typeof saved === 'object'
+    ? saved as Partial<GoogleSheetsSyncConfig>
+    : {};
+  const spreadsheetId = String(config.spreadsheetId || '').trim();
+  return {
+    spreadsheetId: !spreadsheetId || LEGACY_SPREADSHEET_IDS.has(spreadsheetId)
+      ? DEFAULT_SHEETS_CONFIG.spreadsheetId
+      : spreadsheetId,
+    autoSync: config.autoSync !== false,
+    lastSyncedAt: config.lastSyncedAt ?? null,
+  };
+}
+
+// 配当実績は系列×月でマージする。片側が空でも、もう片側の実績を消さない。
+export function mergeDividendActuals(
+  base: Record<string, Record<string, number>> | undefined,
+  incoming: Record<string, Record<string, number>> | undefined,
+): Record<string, Record<string, number>> {
+  const merged: Record<string, Record<string, number>> = {};
+  for (const source of [base, incoming]) {
+    if (!source || typeof source !== 'object') continue;
+    for (const [seriesId, byMonth] of Object.entries(source)) {
+      if (!byMonth || typeof byMonth !== 'object') continue;
+      merged[seriesId] = { ...(merged[seriesId] || {}) };
+      for (const [monthKey, value] of Object.entries(byMonth)) {
+        const amount = Number(value);
+        if (/^\d{4}-\d{2}$/.test(monthKey) && Number.isFinite(amount)) {
+          merged[seriesId][monthKey] = amount;
+        }
+      }
+    }
+  }
+  return merged;
+}
+
 export interface FinanceSheetState {
   assets: any[];
   dividendStocks: any[];

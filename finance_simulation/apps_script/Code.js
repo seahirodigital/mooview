@@ -599,12 +599,25 @@ function writeLedgerSection_(sheet, grid, spec) {
   let monthCols = resolveMonthColumns_(headers, expectedMonths);
   const monthColByKey = {};
   monthCols.forEach(function (entry) { monthColByKey[entry.key] = entry.col; });
-  const appendHeader = function (header) {
+  const appendHeader = function (header, monthKey) {
     let lastCol = 0;
     (grid[headerRow - 1] || []).forEach(function (value, col) {
       if (value !== '' && value !== null && value !== undefined) lastCol = col + 1;
     });
-    setCellIfChanged_(sheet, grid, headerRow, lastCol + 1, header);
+    let insertCol = lastCol + 1;
+    if (monthKey) {
+      // 月列は月順の位置へ挿入する（右端へ足すと家計CFと列がずれる）。
+      // 既存の月列より前ならその直前、後なら同期用ID列の直前へ入れる。
+      const later = monthCols.filter(function (entry) { return entry.key > monthKey; })
+        .sort(function (a, b) { return a.col - b.col; })[0];
+      if (later) insertCol = later.col + 1;
+      else if (headerMap['同期用ID'] !== undefined) insertCol = headerMap['同期用ID'] + 1;
+      if (insertCol <= lastCol) {
+        sheet.insertColumnsBefore(insertCol, 1);
+        grid.forEach(function (row) { row.splice(insertCol - 1, 0, ''); });
+      }
+    }
+    setCellIfChanged_(sheet, grid, headerRow, insertCol, header);
     headers = (grid[headerRow - 1] || []).map(function (value) { return normCellText_(value); });
     headerMap = headerMapOf_(headers);
     monthCols = resolveMonthColumns_(headers, expectedMonths);
@@ -617,8 +630,15 @@ function writeLedgerSection_(sheet, grid, spec) {
   });
   // 月列は月キーごとに不足を判定する（同じ「10月」でも年が違えば別列）。
   expectedMonths.forEach(function (entry) {
-    if (monthColByKey[entry.key] === undefined) appendHeader(entry.label);
+    if (monthColByKey[entry.key] === undefined) appendHeader(entry.label, entry.key);
   });
+  // 旧表記（2026-08等）の月見出しは家計CFと同じ表記へ揃える（値のみ）。
+  monthCols.forEach(function (entry) {
+    const expected = expectedMonths.filter(function (item) { return item.key === entry.key; })[0];
+    if (expected) setCellIfChanged_(sheet, grid, headerRow, entry.col + 1, expected.label);
+  });
+  headers = (grid[headerRow - 1] || []).map(function (value) { return normCellText_(value); });
+  headerMap = headerMapOf_(headers);
   // 既存行を同期用ID、次に名前で照合する。
   sections = locateLedgerSections_(grid);
   section = sections[spec.key];
@@ -720,7 +740,9 @@ function writeLedgerSection_(sheet, grid, spec) {
       grid.splice(nextTitleRow - 1, 0, []);
       placements[index] = nextTitleRow;
     } else {
-      placements[index] = Math.max(currentEnd, lastNonEmptyRow_(grid)) + 1;
+      // 連続追加でも同じ行に重ならないよう、配置済みの最大行より下へ置く。
+      placements[index] = Math.max(currentEnd, lastNonEmptyRow_(grid),
+        placements.reduce(function (max, rowNum) { return Math.max(max, rowNum || 0); }, 0)) + 1;
     }
     existing.push({ rowNum: placements[index], id: row.id || '', names: row.nameKeys || [], matched: true });
   });
@@ -840,10 +862,16 @@ function writeLedgerSheet_(spreadsheet, state) {
     }),
   });
   const cashflowSheet = getOrCreateSheet_(spreadsheet, CASHFLOW_SHEET_NAME);
-  writeMonthlyMatrix_(cashflowSheet, sheetGrid_(cashflowSheet), state);
-  const months = actualMonths_(state);
-  const actualHeaders = ['銘柄'].concat(months).concat(['同期用ID']);
-  const actualExpectedMonths = months.map(function (month) { return { key: month, label: month }; });
+  const cashflowGrid = sheetGrid_(cashflowSheet);
+  const sharedMonths = sharedMonthColumns_(state);
+  writeMonthlyMatrix_(cashflowSheet, cashflowGrid, state, sharedMonths);
+  const months = sharedMonths.map(function (entry) { return entry.key; });
+  // 配当実績は家計CFタブの1番下。月列はCFと列位置を揃えるため、
+  // 先頭に区分列（空）を置き、銘柄列をCFの項目名列と同列にする。
+  const actualHeaders = ['区分', '銘柄']
+    .concat(sharedMonths.map(function (entry) { return entry.label; }))
+    .concat(['同期用ID']);
+  const actualExpectedMonths = sharedMonths;
   const actualSeries = DIVIDEND_ACTUAL_BROKERS.map(function (broker) {
     return { id: broker.id, label: broker.label, nameKeys: [broker.label] };
   }).concat(state.dividendStocks.map(function (d) {
@@ -855,7 +883,7 @@ function writeLedgerSheet_(spreadsheet, state) {
     const monthCells = {};
     months.forEach(function (m) { monthCells[m] = byMonth[m] === undefined ? '' : byMonth[m]; });
     return { id: seriesItem.id, nameKeys: seriesItem.nameKeys,
-      cells: { '銘柄': seriesItem.label, '同期用ID': seriesItem.id }, monthCells: monthCells };
+      cells: { '区分': '', '銘柄': seriesItem.label, '同期用ID': seriesItem.id }, monthCells: monthCells };
   });
   // アプリの配当実績グラフと同一の月次合計（証券会社別＋銘柄別、小数4桁丸め）。
   const totalMonthCells = {};
@@ -866,8 +894,8 @@ function writeLedgerSheet_(spreadsheet, state) {
     totalMonthCells[m] = Math.round(total * 10000) / 10000;
   });
   actualRows.push({ id: 'row_dividend_actual_total', nameKeys: ['月次合計'],
-    cells: { '銘柄': '月次合計', '同期用ID': 'row_dividend_actual_total' }, monthCells: totalMonthCells });
-  writeLedgerSection_(sheet, grid, {
+    cells: { '区分': '', '銘柄': '月次合計', '同期用ID': 'row_dividend_actual_total' }, monthCells: totalMonthCells });
+  writeLedgerSection_(cashflowSheet, cashflowGrid, {
     key: 'actuals', title: '【配当実績（手入力・万円）】', headers: actualHeaders,
     expectedMonths: actualExpectedMonths, nameHeaders: ['銘柄'], rows: actualRows, enforceOrder: true,
   });
@@ -884,7 +912,7 @@ function writeLedgerSheet_(spreadsheet, state) {
   });
   // 月次計画・設定JSONは可視タブに出さない。非表示シート「_MooView同期」の
   // state JSONで保持する。旧JSON・旧CFセクションが残っていれば値だけ消す。
-  clearLegacySections_(sheet, grid, ['monthly', 'planJson', 'settingsJson']);
+  clearLegacySections_(sheet, grid, ['monthly', 'actuals', 'planJson', 'settingsJson']);
 }
 
 
@@ -1156,14 +1184,34 @@ function monthlyMatrixRows_(state) {
 
 const MONTHLY_SYNC_HEADERS = ['同期用ID', '同期用分類', '同期用基準月額 (万円)', '同期用繰り返し', '同期用備考'];
 
-function writeMonthlyMatrix_(sheet, grid, state) {
+/**
+ * 家計CFと配当実績で共用する月列。CFの月列（timelineColumns）と配当実績の
+ * 月（直近12か月＋入力済み月）の和集合を月順に並べ、同じ列に同じ月が来る
+ * ようにする。CFに無い過去月（2026-08等）の実績も列追加で失わない。
+ * 表記は家計CFと同じ（先頭と1月は「YYYY年M月」、他は「M月」。
+ * timelineColumns側に年付き表記があればそれを優先する）。
+ */
+function sharedMonthColumns_(state) {
+  const timeline = timelineColumnsOf_(state);
+  const timelineLabels = {};
+  timeline.forEach(function (column) {
+    timelineLabels[column.id] = labelFor_(state, 'header_month_' + column.id, column.label);
+  });
+  const keys = {};
+  timeline.forEach(function (column) { keys[column.id] = true; });
+  actualMonths_(state).forEach(function (month) { keys[month] = true; });
+  return Object.keys(keys).sort().map(function (key, index) {
+    const parts = key.split('-');
+    const month = Number(parts[1]);
+    return { key: key, label: timelineLabels[key]
+      || (index === 0 || month === 1 ? parts[0] + '年' + month + '月' : month + '月') };
+  });
+}
+
+function writeMonthlyMatrix_(sheet, grid, state, sharedMonths) {
   const matrix = monthlyMatrixRows_(state);
-  const monthHeaders = matrix.columns.map(function (column) {
-    return labelFor_(state, 'header_month_' + column.id, column.label);
-  });
-  const expectedMonths = matrix.columns.map(function (column, index) {
-    return { key: column.id, label: monthHeaders[index] };
-  });
+  const expectedMonths = sharedMonths || sharedMonthColumns_(state);
+  const monthHeaders = expectedMonths.map(function (entry) { return entry.label; });
   const headers = [labelFor_(state, 'header_category', '区分'), labelFor_(state, 'header_name', '項目名')]
     .concat(monthHeaders)
     .concat(MONTHLY_SYNC_HEADERS);
@@ -1462,22 +1510,21 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
   const cashflowSections = locateLedgerSections_(cashflowGrid);
   if (cashflowSections.monthly) readMonthlyMatrix_(cashflowGrid, cashflowSections, result);
   else readMonthlyMatrix_(grid, sections, result); // 旧位置（finance_simulation内）互換
-  let actuals = readLedgerSection_(grid, sections, 'actuals', L.actuals, ['銘柄', '同期用ID']);
-  if (!actuals.rows.length && !sections.actuals) {
-    actuals = readLedgerSection_(grid, {}, 'actuals', { headerRow: 414, firstRow: 415, lastRow: 514 }, ['銘柄', '同期用ID']);
-  }
-  if (actuals.rows.length && actuals.monthCols.length) {
+  // 配当実績は家計CFタブ末尾が正位置。旧位置（finance_simulation内）も
+  // 読み取り互換として先に読み、新位置の値で上書きマージする。
+  const mergeActualsSection_ = function (sectionData) {
+    if (!sectionData.rows.length || !sectionData.monthCols.length) return;
     // マージ方式: シートに表示されていない系列・月は既存stateを保持する。
     // 空セルも削除として扱わない（描画漏れ・部分読みで実績が消えるため）。
     const nextActuals = {};
-    Object.keys(baseActuals || {}).forEach(function (stockId) {
-      nextActuals[stockId] = Object.assign({}, baseActuals[stockId]);
+    Object.keys(result.dividendActuals || {}).forEach(function (stockId) {
+      nextActuals[stockId] = Object.assign({}, result.dividendActuals[stockId]);
     });
-    actuals.rows.forEach(function (row) {
-      const label = normCellText_(actuals.get(row, '銘柄'));
+    sectionData.rows.forEach(function (row) {
+      const label = normCellText_(sectionData.get(row, '銘柄'));
       if (label === '月次合計') return;
       // 同期用ID優先、無ければ銘柄名（ティッカー 銘柄名／銘柄名／ティッカー）で照合する。
-      let stockId = normCellText_(actuals.get(row, '同期用ID'));
+      let stockId = normCellText_(sectionData.get(row, '同期用ID'));
       if (stockId === 'row_dividend_actual_total') return;
       if (!stockId) {
         const broker = DIVIDEND_ACTUAL_BROKERS.filter(function (candidate) {
@@ -1494,13 +1541,21 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
       }
       if (!stockId) return;
       const byMonth = Object.assign({}, nextActuals[stockId] || {});
-      actuals.monthCols.forEach(function (entry) {
+      sectionData.monthCols.forEach(function (entry) {
         const value = row[entry.col];
         if (isSaneMonthValue_(value)) byMonth[entry.key] = number_(value);
       });
       if (Object.keys(byMonth).length) nextActuals[stockId] = byMonth;
     });
     result.dividendActuals = nextActuals;
+  };
+  let legacyActuals = readLedgerSection_(grid, sections, 'actuals', L.actuals, ['銘柄', '同期用ID']);
+  if (!legacyActuals.rows.length && !sections.actuals) {
+    legacyActuals = readLedgerSection_(grid, {}, 'actuals', { headerRow: 414, firstRow: 415, lastRow: 514 }, ['銘柄', '同期用ID']);
+  }
+  mergeActualsSection_(legacyActuals);
+  if (cashflowSections.actuals) {
+    mergeActualsSection_(readLedgerSection_(cashflowGrid, cashflowSections, 'actuals', null, ['銘柄', '同期用ID']));
   }
   let snapshotSection = readLedgerSection_(grid, sections, 'snapshots', L.snapshots);
   if (!snapshotSection.rows.length && !sections.snapshots) {

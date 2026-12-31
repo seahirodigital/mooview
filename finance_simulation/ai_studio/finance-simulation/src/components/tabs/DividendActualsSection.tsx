@@ -160,7 +160,7 @@ export const DividendActualsSection: React.FC = () => {
         </div>
       </div>
       <p className={`text-[11px] mt-1 ${muted}`}>
-        スプレッドシートの finance_simulation タブ「配当実績」欄と双方向同期します。空欄は未入力です。
+        スプレッドシートの「家計CFの月次表」タブ末尾「配当実績」欄と双方向同期します。空欄は未入力です。
         過去月は証券会社別、今後は銘柄別に入力してください。同じ月に両方入れると二重計上になります。
       </p>
 

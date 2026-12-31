@@ -26,7 +26,7 @@ import {
   INITIAL_SIMULATION_CONFIG
 } from '../data/initialData';
 import { isJapaneseMutualFundCode, lookupYahooFinanceTicker } from '../services/yahooFinance';
-import { FinanceSheetState, GoogleSheetsSyncConfig, DEFAULT_SHEETS_CONFIG, pushToGoogleSheet, pullFromGoogleSheet } from '../services/googleSheets';
+import { FinanceSheetState, GoogleSheetsSyncConfig, DEFAULT_SHEETS_CONFIG, normalizeSheetsConfig, mergeDividendActuals, pushToGoogleSheet, pullFromGoogleSheet } from '../services/googleSheets';
 
 const STORAGE_KEY = 'finance_simulation_data_v2';
 
@@ -608,7 +608,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [sheetsConfig, setSheetsConfig] = useState<GoogleSheetsSyncConfig>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY + '_sheets');
-      return saved ? JSON.parse(saved) : DEFAULT_SHEETS_CONFIG;
+      // 旧台帳IDや空IDが保存されている端末は、正本スプレッドシートへ移行する。
+      return normalizeSheetsConfig(saved ? JSON.parse(saved) : null);
     } catch {
       return DEFAULT_SHEETS_CONFIG;
     }
@@ -1430,6 +1431,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch {}
   }, [timelineColumns, monthlyOverrides]);
 
+  // リモートから取り込んだ実績・月末固定も端末へ保存し、再読み込み直後から表示する。
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY + '_dividend_actuals', JSON.stringify(dividendActuals));
+      localStorage.setItem(STORAGE_KEY + '_monthly_snapshots', JSON.stringify(monthlySnapshots));
+    } catch {}
+  }, [dividendActuals, monthlySnapshots]);
+
   // 保有資産は現在月以降だけへ連動する。過去月は月末に保存された元帳値を保持する。
   useEffect(() => {
     const hasRentAccount = assets.some((asset) => {
@@ -1835,7 +1844,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Google Sheets sync mutators
   const updateSheetsConfig = (updates: Partial<GoogleSheetsSyncConfig>) => {
-    setSheetsConfig(prev => ({ ...prev, ...updates }));
+    setSheetsConfig(prev => normalizeSheetsConfig({ ...prev, ...updates }));
   };
 
   const buildFinanceSheetState = (): FinanceSheetState => {
@@ -1921,7 +1930,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       columnWidths: data.assetTableLayout.columnWidths || {},
     });
     if (data.dividendActuals && typeof data.dividendActuals === 'object') {
-      setDividendActuals(data.dividendActuals as DividendActuals);
+      // ローカルの空実績や古いリモートで、既存の実績を消さない（系列×月マージ）。
+      setDividendActuals((previous) => mergeDividendActuals(previous, data.dividendActuals));
     }
     if (data.monthlySnapshots && typeof data.monthlySnapshots === 'object') {
       // 固定済みの過去月は、リモートの新しい値でも上書きしない（既存を優先）。

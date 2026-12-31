@@ -6,6 +6,7 @@ import { PortfolioDonutChart } from '../charts/InteractiveChart';
 import { MonthlyAssetLineChart } from '../charts/MonthlyAssetLineChart';
 import {
   DividendActualsStackedChart,
+  buildDividendActualMonthRange,
   buildDividendActualMonths,
   buildDividendActualSeries,
   formatActual,
@@ -795,6 +796,18 @@ export const AssetManagementTab: React.FC = () => {
   });
   const latestDividendActualTotal = [...dividendActualMonthTotals].reverse().find((total) => total > 0) ?? 0;
   const dividendActualYearTotal = roundActual4(dividendActualMonthTotals.reduce((sum, total) => sum + total, 0));
+  // 横スクロールで辿れる全期間（入力済み最古月〜今後12か月先）。初期表示は直近12か月。
+  const dividendActualRange = buildDividendActualMonthRange(
+    dividendActuals,
+    manualCellOverrides.row_dividend_actual_total,
+  );
+  // 予測配当: 家計CFの配当収入と同一計算（支払月は支払月の額、それ以外は通常月の額）。
+  const dividendForecastByMonth = Object.fromEntries(
+    dividendActualRange.months.map(({ monthKey }) => [
+      monthKey,
+      getMonthlyDividendForCol({ id: monthKey, label: monthKey, month: Number(monthKey.slice(5, 7)) }),
+    ]),
+  );
 
   const chartPieSlices = (() => {
     let startPercent = 0;
@@ -920,13 +933,18 @@ export const AssetManagementTab: React.FC = () => {
             </div>
             <div className="h-[min(80vw,320px)] w-full" aria-label={`配当実績 直近12か月合計 ${formatActual(dividendActualYearTotal)}万円、最新月 ${formatActual(latestDividendActualTotal)}万円`}>
               <DividendActualsStackedChart
-                months={dividendActualMonths}
+                months={dividendActualRange.months}
                 series={dividendActualSeries}
                 dividendActuals={dividendActuals}
                 isDark={isDark}
                 showLegend={false}
                 tickFontSize={9}
                 angledLabels
+                scrollable
+                initialEndMonthKey={dividendActualRange.currentMonthKey}
+                manualTotals={manualCellOverrides.row_dividend_actual_total}
+                forecastByMonth={dividendForecastByMonth}
+                forecastExcludeMonthKey={dividendActualRange.currentMonthKey}
               />
             </div>
           </div>

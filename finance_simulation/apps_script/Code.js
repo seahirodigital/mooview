@@ -279,11 +279,37 @@ function freezeMonthEndSnapshot() {
 function initializeFinanceSimulationSheet() {
   const spreadsheet = SpreadsheetApp.getActive();
   const current = readState_(spreadsheet);
-  writeState_(spreadsheet, current);
+  // 保存stateだけを正として描き直すと、保存側で実績が欠けていた場合に
+  // シートに残っている値まで消してしまう。可視シートの値を先に読み戻して
+  // マージしてから描画する（doGetと同じ順序）。
+  let state = refreshFromVisibleSheets_(spreadsheet, current);
+  state = applyLedgerDeletion_(current, state);
+  writeState_(spreadsheet, state, 'asset');
+}
+
+/**
+ * 配当実績・月末固定は、どの書き込み経路でも保存済みの値を消さない。
+ * 古いクライアントや旧コードが実績なしのstateを書いても、保存済みと
+ * マージして保持する（空セルを削除と扱わない既存方針と同じ。消したい
+ * 月は0を明示する）。月末固定は固定済みを優先し、上書きしない。
+ */
+function mergePreservedState_(spreadsheet, state) {
+  const incoming = normalizeState_(state || {});
+  const existing = readState_(spreadsheet);
+  const actuals = {};
+  [existing.dividendActuals, incoming.dividendActuals].forEach(function (source) {
+    Object.keys(source || {}).forEach(function (stockId) {
+      actuals[stockId] = Object.assign({}, actuals[stockId] || {}, source[stockId] || {});
+    });
+  });
+  incoming.dividendActuals = actuals;
+  incoming.monthlySnapshots = Object.assign({}, incoming.monthlySnapshots, existing.monthlySnapshots);
+  return incoming;
 }
 
 function writeState_(spreadsheet, state, preference) {
-  const normalized = synchronizeCurrentPlan_(reconcileState_(normalizeState_(state), preference || 'asset'));
+  const merged = mergePreservedState_(spreadsheet, state);
+  const normalized = synchronizeCurrentPlan_(reconcileState_(merged, preference || 'asset'));
   writeLedgerSheet_(spreadsheet, normalized);
   saveState_(spreadsheet, normalized);
   return normalized;

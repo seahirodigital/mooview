@@ -55,6 +55,86 @@ const normalizeCurrentTimeline = (columns: TimelineColumn[]): TimelineColumn[] =
   }));
 };
 
+// 壊れた収支項目のガード（Apps Script側Code.jsと同条件の二重防御）。
+// スプシ読み戻しの誤読で、月見出しセルの日付文字列が項目名になり、
+// 日付のタイムスタンプ（例:1772352000000）が金額として混入したことがある。
+// localStorage・リモート同期のどちらから来ても、表示・保持・再同期させない。
+const CASHFLOW_AMOUNT_LIMIT = 100000; // 万円。これを超える月額は誤読とみなす
+const isDateLikeCashflowName = (name: unknown): boolean => {
+  const text = String(name ?? '').trim();
+  if (!text) return false;
+  if (/^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}\s+\d{4}/.test(text)) return true;
+  if (/GMT[+-]\d{4}/.test(text) && /\d{4}/.test(text)) return true;
+  if (/^\d{4}-\d{2}(-\d{2})?$/.test(text)) return true;
+  return false;
+};
+type CashflowItemLike = { id: string; name: string; amount: number };
+const isCorruptCashflowItem = (
+  item: CashflowItemLike,
+  defaultName: string,
+  monthlyOverrides?: Record<string, Record<string, number>>,
+): boolean => {
+  if (!item || typeof item !== 'object') return true;
+  if (isDateLikeCashflowName(item.name)) return true;
+  if (Math.abs(Number(item.amount) || 0) > CASHFLOW_AMOUNT_LIMIT) return true;
+  const overrideValues = monthlyOverrides?.[item.id]
+    ? Object.values(monthlyOverrides[item.id])
+    : [];
+  if (overrideValues.some((value) => Math.abs(Number(value) || 0) > CASHFLOW_AMOUNT_LIMIT)) return true;
+  const name = String(item.name || '').trim();
+  if ((name === defaultName || name === '支出' || name === '収入') && (Number(item.amount) || 0) === 0) return true;
+  if (!name && (Number(item.amount) || 0) === 0) return true;
+  return false;
+};
+// 壊れた項目を除き、除いた項目のIDも返す（紐づくmonthlyOverrides除去用）。
+const sanitizeCashflowItems = <T extends CashflowItemLike>(
+  items: T[],
+  defaultName: string,
+  monthlyOverrides?: Record<string, Record<string, number>>,
+): { items: T[]; removedIds: string[] } => {
+  const kept: T[] = [];
+  const removedIds: string[] = [];
+  for (const item of Array.isArray(items) ? items : []) {
+    if (isCorruptCashflowItem(item, defaultName, monthlyOverrides)) {
+      if (item?.id) removedIds.push(item.id);
+    } else {
+      kept.push(item);
+    }
+  }
+  return { items: kept, removedIds };
+};
+const stripMonthlyOverrides = (
+  monthlyOverrides: Record<string, Record<string, number>>,
+  removedIds: string[],
+): Record<string, Record<string, number>> => {
+  if (!monthlyOverrides || typeof monthlyOverrides !== 'object' || removedIds.length === 0) {
+    return monthlyOverrides;
+  }
+  const next = { ...monthlyOverrides };
+  for (const id of removedIds) delete next[id];
+  return next;
+};
+// localStorage初期化時は、項目とmonthlyOverridesが別キーに保存されているため
+// 保存済みoverridesを直接読んで壊れた項目の判定に使う。
+const readStoredMonthlyOverrides = (): Record<string, Record<string, number>> => {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY + '_monthly_overrides_v2');
+    const parsed = saved ? JSON.parse(saved) : {};
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+};
+const readStoredCashflowItems = <T extends CashflowItemLike>(key: string): T[] | null => {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY + key);
+    const parsed = saved ? JSON.parse(saved) : null;
+    return Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+};
+
 export interface CalculatedDividend {
   stock: DividendStock;
   netYield: number; // %
@@ -432,21 +512,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Load from local storage or defaults
   const [expenses, setExpenses] = useState<ExpenseItem[]>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY + '_expenses');
-      return saved ? JSON.parse(saved) : INITIAL_EXPENSES;
-    } catch {
-      return INITIAL_EXPENSES;
-    }
+    const saved = readStoredCashflowItems<ExpenseItem>('_expenses');
+    if (!saved) return INITIAL_EXPENSES;
+    return sanitizeCashflowItems(saved, '支出', readStoredMonthlyOverrides()).items;
   });
 
   const [incomes, setIncomes] = useState<IncomeItem[]>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY + '_incomes');
-      return saved ? JSON.parse(saved) : INITIAL_INCOMES;
-    } catch {
-      return INITIAL_INCOMES;
-    }
+    const saved = readStoredCashflowItems<IncomeItem>('_incomes');
+    if (!saved) return INITIAL_INCOMES;
+    return sanitizeCashflowItems(saved, '収入', readStoredMonthlyOverrides()).items;
   });
 
   const [dividendStocks, setDividendStocks] = useState<DividendStock[]>(() => {
@@ -1316,11 +1390,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Monthly cashflow matrix overrides: itemId -> colId -> amount
   const [monthlyOverrides, setMonthlyOverrides] = useState<Record<string, Record<string, number>>>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY + '_monthly_overrides_v2');
-      if (saved) return JSON.parse(saved);
-    } catch {}
-    return {};
+    const saved = readStoredMonthlyOverrides();
+    // 壊れた収支項目に紐づく月次上書き（タイムスタンプ金額等）も残さない。
+    const removedIds = [
+      ...sanitizeCashflowItems(readStoredCashflowItems<ExpenseItem>('_expenses') || [], '支出', saved).removedIds,
+      ...sanitizeCashflowItems(readStoredCashflowItems<IncomeItem>('_incomes') || [], '収入', saved).removedIds,
+    ];
+    return stripMonthlyOverrides(saved, removedIds);
   });
 
   const [dividendActuals, setDividendActuals] = useState<DividendActuals>(() => {
@@ -1767,15 +1843,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const simulationState = { ...simulationConfig };
     delete simulationState.fireTargetAmount;
     delete simulationState.targetAmount;
+    // 壊れた収支項目は同期・出力の対象にもしない（読み込み時ガードの二重防御）。
+    const sanitizedExpenses = sanitizeCashflowItems(expenses, '支出', monthlyOverrides);
+    const sanitizedIncomes = sanitizeCashflowItems(incomes, '収入', monthlyOverrides);
     return {
       assets,
       dividendStocks,
-      expenses,
-      incomes,
+      expenses: sanitizedExpenses.items,
+      incomes: sanitizedIncomes.items,
       sicknessSchedule,
       simulationConfig: simulationState,
       timelineColumns,
-      monthlyOverrides,
+      monthlyOverrides: stripMonthlyOverrides(monthlyOverrides, [
+        ...sanitizedExpenses.removedIds,
+        ...sanitizedIncomes.removedIds,
+      ]),
       customDividendFrequencies,
       customAssetCategories,
       customLabels,
@@ -1797,8 +1879,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setAssets(reconciled.assets);
       setDividendStocks(reconciled.dividendStocks);
     }
-    if (Array.isArray(data.expenses)) setExpenses(data.expenses as ExpenseItem[]);
-    if (Array.isArray(data.incomes)) setIncomes(data.incomes as IncomeItem[]);
+    // リモート側に壊れた収支項目が残っていても取り込まない。浄化後のstateは
+    // 同期基準（受信した生データ）と差分になるため、自動同期でスプシへも書き戻される。
+    const incomingOverrides = (data.monthlyOverrides && typeof data.monthlyOverrides === 'object')
+      ? data.monthlyOverrides as Record<string, Record<string, number>>
+      : undefined;
+    const removedCashflowIds: string[] = [];
+    if (Array.isArray(data.expenses)) {
+      const sanitized = sanitizeCashflowItems(data.expenses as ExpenseItem[], '支出', incomingOverrides);
+      removedCashflowIds.push(...sanitized.removedIds);
+      setExpenses(sanitized.items);
+    }
+    if (Array.isArray(data.incomes)) {
+      const sanitized = sanitizeCashflowItems(data.incomes as IncomeItem[], '収入', incomingOverrides);
+      removedCashflowIds.push(...sanitized.removedIds);
+      setIncomes(sanitized.items);
+    }
     if (Array.isArray(data.sicknessSchedule)) setSicknessSchedule(data.sicknessSchedule as SicknessAllowanceMonth[]);
     if (data.simulationConfig) {
       const incomingSimulation = data.simulationConfig as Partial<SimulationConfig>;
@@ -1811,7 +1907,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }));
     }
     if (Array.isArray(data.timelineColumns)) setTimelineColumns(normalizeCurrentTimeline(data.timelineColumns as TimelineColumn[]));
-    if (data.monthlyOverrides) setMonthlyOverrides(data.monthlyOverrides as Record<string, Record<string, number>>);
+    if (incomingOverrides) {
+      setMonthlyOverrides(stripMonthlyOverrides(incomingOverrides, removedCashflowIds));
+    } else if (removedCashflowIds.length > 0) {
+      setMonthlyOverrides((previous) => stripMonthlyOverrides(previous, removedCashflowIds));
+    }
     if (Array.isArray(data.customDividendFrequencies)) setCustomDividendFrequencies(data.customDividendFrequencies as CustomDividendFrequency[]);
     if (Array.isArray(data.customAssetCategories)) setCustomAssetCategories(data.customAssetCategories as CustomAssetCategory[]);
     if (data.customLabels) setCustomLabels(data.customLabels as Record<string, string>);

@@ -4,6 +4,13 @@ import { AssetItem, AssetCategory, IncomeItem, ExpenseItem, TimelineColumn } fro
 import { EditableCell } from '../common/EditableCell';
 import { PortfolioDonutChart } from '../charts/InteractiveChart';
 import { MonthlyAssetLineChart } from '../charts/MonthlyAssetLineChart';
+import {
+  DividendActualsStackedChart,
+  buildDividendActualMonths,
+  buildDividendActualSeries,
+  formatActual,
+  roundActual4,
+} from '../charts/DividendActualsStackedChart';
 import { DividendTimeline } from './DividendTimeline';
 import { lookupYahooFinanceTicker } from '../../services/yahooFinance';
 import {
@@ -126,6 +133,8 @@ export const AssetManagementTab: React.FC = () => {
     dividendStocksTotal,
     totalInvestedDividends,
     calculatedDividends,
+    dividendStocks,
+    dividendActuals,
     overallNetYield,
     illiquidTotal,
     netWorthTotal,
@@ -765,6 +774,15 @@ export const AssetManagementTab: React.FC = () => {
       value: Number(item.monthlyNet) || 0,
       color: ['#0071e3', '#34c759', '#ff9500', '#af52de', '#ff2d55', '#5856d6', '#00c7be'][index % 7],
     }));
+  // 4つ目: 配当実績の月額積み上げ棒グラフ（直近12か月、証券会社別＋銘柄別）。
+  const dividendActualSeries = buildDividendActualSeries(dividendStocks);
+  const dividendActualMonths = buildDividendActualMonths(0);
+  const dividendActualMonthTotals = dividendActualMonths.map(({ monthKey }) => roundActual4(
+    dividendActualSeries.reduce((sum, item) => sum + (Number(dividendActuals[item.id]?.[monthKey]) || 0), 0),
+  ));
+  const latestDividendActualTotal = [...dividendActualMonthTotals].reverse().find((total) => total > 0) ?? 0;
+  const dividendActualYearTotal = roundActual4(dividendActualMonthTotals.reduce((sum, total) => sum + total, 0));
+
   const chartPieSlices = (() => {
     let startPercent = 0;
     return chartSlices.map((slice) => {
@@ -792,7 +810,7 @@ export const AssetManagementTab: React.FC = () => {
   return (
     <div className="space-y-6 pb-16">
       {/* 資産内訳: 表と同じ月次元帳を参照するモバイル優先サマリー */}
-      <section className="flex snap-x snap-mandatory gap-5 overflow-x-auto pb-2 lg:grid lg:grid-cols-3 lg:items-start lg:overflow-visible lg:pb-0">
+      <section className="flex snap-x snap-mandatory gap-5 overflow-x-auto pb-2 lg:grid lg:grid-cols-4 lg:items-start lg:overflow-visible lg:pb-0">
           <div className="flex min-h-[420px] w-[88vw] shrink-0 snap-center flex-col items-center justify-start bg-transparent lg:w-auto lg:shrink">
             <div className="mb-1 flex min-h-[54px] w-full items-center justify-end gap-1">
               <button
@@ -880,6 +898,23 @@ export const AssetManagementTab: React.FC = () => {
             </div>
             <div className="min-h-0 w-full flex-1">
               <PortfolioDonutChart items={dividendChartItems} totalLabel="高配当ポートフォリオ" />
+            </div>
+          </div>
+          <div className="flex min-h-[420px] w-[88vw] shrink-0 snap-center flex-col items-center bg-transparent lg:w-auto lg:shrink">
+            <div className="mb-1 flex min-h-[54px] w-full flex-col items-center justify-center text-center">
+              <div className="text-[10px] text-[#1d1d1f]/60 dark:text-[#f5f5f7]/60">配当実績 直近12か月合計（手取り）</div>
+              <div className="font-mono text-lg font-bold text-[#0071e3] dark:text-[#2997ff]">{formatActual(dividendActualYearTotal)} 万円</div>
+            </div>
+            <div className="h-[min(80vw,320px)] w-full" aria-label={`配当実績 直近12か月合計 ${formatActual(dividendActualYearTotal)}万円、最新月 ${formatActual(latestDividendActualTotal)}万円`}>
+              <DividendActualsStackedChart
+                months={dividendActualMonths}
+                series={dividendActualSeries}
+                dividendActuals={dividendActuals}
+                isDark={isDark}
+                showLegend={false}
+                tickFontSize={9}
+                angledLabels
+              />
             </div>
           </div>
       </section>

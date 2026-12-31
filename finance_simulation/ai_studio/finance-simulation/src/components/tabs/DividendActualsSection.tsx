@@ -1,25 +1,14 @@
 import React, { useMemo, useState } from 'react';
-import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-
-// 系列ごとの積み上げ色。系列数が増えたら循環する。
-const SERIES_COLORS = [
-  '#0071e3', '#34c759', '#ff9500', '#af52de', '#ff3b30',
-  '#5ac8fa', '#ffcc00', '#ff2d55', '#64d2ff', '#30d158',
-  '#bf5af2', '#ffd60a',
-];
 import { useApp } from '../../context/AppContext';
-import { DIVIDEND_ACTUAL_BROKERS } from '../../types';
 import type { MonthlySnapshot } from '../../types';
-
-interface ActualSeries {
-  id: string;
-  label: string;
-  group: 'broker' | 'stock';
-}
-
-const round4 = (value: number) => Math.round(value * 10000) / 10000;
-// 万円を小数4桁まで保持し、末尾の0は落として表示する（例: 7.1896、27）。
-const formatActual = (value: number) => String(round4(value));
+import {
+  DividendActualsStackedChart,
+  buildDividendActualMonths,
+  buildDividendActualSeries,
+  formatActual,
+  roundActual4 as round4,
+} from '../charts/DividendActualsStackedChart';
+import type { DividendActualSeries as ActualSeries } from '../charts/DividendActualsStackedChart';
 
 // 配当実績の手入力（系列×月）と月次合計グラフ、月末固定値の振り返り。
 // 系列は証券会社別（過去実績）と銘柄別（今後の入力）。同じ月に両方入れると
@@ -30,24 +19,9 @@ export const DividendActualsSection: React.FC = () => {
   const isDark = theme === 'dark';
   const [yearOffset, setYearOffset] = useState(0);
 
-  const series = useMemo<ActualSeries[]>(() => [
-    ...DIVIDEND_ACTUAL_BROKERS.map((broker) => ({ id: broker.id, label: broker.label, group: 'broker' as const })),
-    ...dividendStocks.map((stock) => ({ id: stock.id, label: `${stock.ticker} ${stock.name}`, group: 'stock' as const })),
-  ], [dividendStocks]);
+  const series = useMemo<ActualSeries[]>(() => buildDividendActualSeries(dividendStocks), [dividendStocks]);
 
-  const months = useMemo(() => {
-    const now = new Date();
-    const endKey = now.getFullYear() * 12 + now.getMonth() + yearOffset * 12;
-    return Array.from({ length: 12 }, (_, index) => {
-      const key = endKey - 11 + index;
-      const year = Math.floor(key / 12);
-      const month = (key % 12) + 1;
-      return {
-        monthKey: `${year}-${String(month).padStart(2, '0')}`,
-        label: month === 1 || index === 0 ? `${year}/${month}` : `${month}月`,
-      };
-    });
-  }, [yearOffset]);
+  const months = useMemo(() => buildDividendActualMonths(yearOffset), [yearOffset]);
 
   const monthlyTotals = useMemo(() => months.map(({ monthKey, label }) => ({
     label,
@@ -57,18 +31,6 @@ export const DividendActualsSection: React.FC = () => {
     )),
   })), [months, series, dividendActuals]);
 
-  // 月額の積み上げ棒グラフ用: 月ごとに系列別実績額（未入力は0）。
-  const chartData = useMemo(() => months.map(({ monthKey, label }) => {
-    const row: Record<string, string | number> = { label, monthKey };
-    let total = 0;
-    series.forEach((item) => {
-      const value = Number(dividendActuals[item.id]?.[monthKey]) || 0;
-      row[item.id] = round4(value);
-      total += value;
-    });
-    row.total = round4(total);
-    return row;
-  }), [months, series, dividendActuals]);
 
   const snapshotRows = useMemo(
     () => (Object.values(monthlySnapshots) as MonthlySnapshot[]).sort((a, b) => a.monthKey.localeCompare(b.monthKey)),
@@ -200,52 +162,12 @@ export const DividendActualsSection: React.FC = () => {
       </div>
 
       <div className="mt-4 h-[260px]">
-        <ResponsiveContainer width="100%" height="100%">
-          <BarChart data={chartData}>
-            <CartesianGrid strokeDasharray="3 3" opacity={0.25} />
-            <XAxis dataKey="label" tick={{ fontSize: 11 }} />
-            <YAxis tick={{ fontSize: 11 }} unit="万" />
-            <Tooltip
-              content={({ active, payload, label }: any) => {
-                if (!active || !payload?.length) return null;
-                const rows = payload.filter((entry: any) => Number(entry.value) > 0);
-                const total = Number(payload[0]?.payload?.total) || 0;
-                return (
-                  <div className={`border ${border} px-3 py-2 text-xs ${isDark ? 'bg-[#1c1c1e]' : 'bg-white'}`}>
-                    <div className="font-semibold mb-1">{label} 配当実績</div>
-                    {rows.length === 0 && <div className={muted}>入力なし</div>}
-                    {rows.map((entry: any) => (
-                      <div key={entry.dataKey} className="flex items-center justify-between gap-4">
-                        <span>
-                          <span
-                            className="inline-block w-2 h-2 mr-1"
-                            style={{ backgroundColor: entry.fill || entry.color }}
-                          />
-                          {entry.name}
-                        </span>
-                        <span>{formatActual(Number(entry.value))}万円</span>
-                      </div>
-                    ))}
-                    <div className={`flex items-center justify-between gap-4 font-semibold border-t ${border} mt-1 pt-1`}>
-                      <span>月合計</span>
-                      <span>{formatActual(total)}万円</span>
-                    </div>
-                  </div>
-                );
-              }}
-            />
-            <Legend wrapperStyle={{ fontSize: 11 }} />
-            {series.map((item, index) => (
-              <Bar
-                key={item.id}
-                dataKey={item.id}
-                name={item.label}
-                stackId="dividendActuals"
-                fill={SERIES_COLORS[index % SERIES_COLORS.length]}
-              />
-            ))}
-          </BarChart>
-        </ResponsiveContainer>
+        <DividendActualsStackedChart
+          months={months}
+          series={series}
+          dividendActuals={dividendActuals}
+          isDark={isDark}
+        />
       </div>
 
       {snapshotRows.length > 0 && (

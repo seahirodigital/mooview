@@ -85,13 +85,13 @@ export const HeaderSummary: React.FC = () => {
 
         {/* Card 4: S&P500 Simulation / Future Cash */}
         <div
-          onClick={() => setCurrentTab('assets')}
+          onClick={() => setCurrentTab('simulation')}
           className="bg-slate-900/70 hover:bg-slate-900 border border-slate-800 hover:border-slate-700/80 rounded-2xl p-3.5 sm:p-4 cursor-pointer transition-all group"
         >
           <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
             <span className="flex items-center gap-1.5 font-medium">
               <TrendingUp className="w-3.5 h-3.5 text-purple-400" />
-              資産管理
+              将来試算 (S&P500)
             </span>
             <ArrowUpRight className="w-3.5 h-3.5 text-slate-500 group-hover:text-slate-300 transition-colors" />
           </div>

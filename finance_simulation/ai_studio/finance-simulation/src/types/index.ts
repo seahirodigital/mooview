@@ -1,4 +1,4 @@
-export type TabType = 'assets' | 'dividend' | 'living';
+export type TabType = 'assets' | 'dividend' | 'simulation' | 'living';
 
 // Living expense row
 export interface ExpenseItem {

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { AppProvider, useApp } from './context/AppContext';
 import { Navigation } from './components/Navigation';
+import { SimulationTab } from './components/tabs/SimulationTab';
 import { DividendTab } from './components/tabs/DividendTab';
 import { AssetManagementTab } from './components/tabs/AssetManagementTab';
 import { UnifiedSettingsModal } from './components/modals/UnifiedSettingsModal';
@@ -43,6 +44,7 @@ const MainContent: React.FC<FinanceSimulationAppProps> = ({ onOpenWorkspaceMenu 
         <div className="transition-opacity duration-200">
           {(currentTab === 'assets' || currentTab === 'living') && <AssetManagementTab />}
           {currentTab === 'dividend' && <DividendTab />}
+          {currentTab === 'simulation' && <SimulationTab />}
         </div>
       </main>
 
@@ -56,7 +58,7 @@ const MainContent: React.FC<FinanceSimulationAppProps> = ({ onOpenWorkspaceMenu 
               Finance Simulation
             </span>
             <span>·</span>
-            <span>資産管理・配当・家計簿</span>
+            <span>資産管理・配当・家計・将来シミュレーション統合エンジン</span>
           </div>
           <div className="flex items-center gap-4 text-[11px]">
             <button

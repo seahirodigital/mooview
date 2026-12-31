@@ -6,6 +6,7 @@ import {
   buildDividendActualMonths,
   buildDividendActualSeries,
   formatActual,
+  formatActual4,
   roundActual4 as round4,
 } from '../charts/DividendActualsStackedChart';
 import type { DividendActualSeries as ActualSeries } from '../charts/DividendActualsStackedChart';
@@ -15,21 +16,21 @@ import type { DividendActualSeries as ActualSeries } from '../charts/DividendAct
 // 二重計上になるため、過去月は証券会社別、今後は銘柄別で使う。
 // 入力値はstate経由でスプレッドシート（finance_simulationタブ）と双方向同期する。
 export const DividendActualsSection: React.FC = () => {
-  const { dividendStocks, dividendActuals, updateDividendActual, monthlySnapshots, theme } = useApp();
+  const { dividendStocks, dividendActuals, updateDividendActual, monthlySnapshots, manualCellOverrides, customLabels, theme } = useApp();
   const isDark = theme === 'dark';
   const [yearOffset, setYearOffset] = useState(0);
 
-  const series = useMemo<ActualSeries[]>(() => buildDividendActualSeries(dividendStocks), [dividendStocks]);
+  const series = useMemo<ActualSeries[]>(() => buildDividendActualSeries(dividendStocks, customLabels), [dividendStocks, customLabels]);
 
   const months = useMemo(() => buildDividendActualMonths(yearOffset), [yearOffset]);
 
   const monthlyTotals = useMemo(() => months.map(({ monthKey, label }) => ({
     label,
     monthKey,
-    total: round4(series.reduce(
+    total: manualCellOverrides.row_dividend_actual_total?.[monthKey] ?? round4(series.reduce(
       (sum, item) => sum + (Number(dividendActuals[item.id]?.[monthKey]) || 0), 0,
     )),
-  })), [months, series, dividendActuals]);
+  })), [months, series, dividendActuals, manualCellOverrides]);
 
 
   const snapshotRows = useMemo(
@@ -54,8 +55,8 @@ export const DividendActualsSection: React.FC = () => {
       lines.push([
         item.group === 'broker' ? '証券会社別' : '銘柄別',
         item.label,
-        ...values.map((value) => (value === undefined ? '' : formatActual(Number(value)))),
-        formatActual(total),
+        ...values.map((value) => (value === undefined ? '' : formatActual4(Number(value)))),
+        formatActual4(total),
       ].map(escape).join(','));
     });
     const totals = monthKeys.map((monthKey) => round4(series.reduce(
@@ -63,8 +64,8 @@ export const DividendActualsSection: React.FC = () => {
     )));
     lines.push([
       '合計', '月次合計',
-      ...totals.map((total) => formatActual(total)),
-      formatActual(round4(totals.reduce((sum, total) => sum + total, 0))),
+      ...totals.map((total) => formatActual4(total)),
+      formatActual4(round4(totals.reduce((sum, total) => sum + total, 0))),
     ].map(escape).join(','));
     const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);

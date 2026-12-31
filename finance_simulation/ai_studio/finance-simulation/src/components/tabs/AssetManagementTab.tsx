@@ -135,6 +135,7 @@ export const AssetManagementTab: React.FC = () => {
     calculatedDividends,
     dividendStocks,
     dividendActuals,
+    manualCellOverrides,
     overallNetYield,
     illiquidTotal,
     netWorthTotal,
@@ -418,14 +419,14 @@ export const AssetManagementTab: React.FC = () => {
   updateAssetRef.current = updateAsset;
   const quoteTargetSignature = assets
     .filter((asset) => String(asset.ticker ?? '').trim() && Number(asset.shares) > 0)
-    .map((asset) => `${asset.id}:${String(asset.ticker ?? '').trim()}:${Number(asset.shares)}`)
+    .map((asset) => `${asset.id}:${String(asset.ticker ?? '').trim()}:${Number(asset.shares)}:${asset.amountIsManual ? 'manual' : 'auto'}`)
     .sort()
     .join('|');
 
   useEffect(() => {
     const targets = assets
       .filter((asset) => String(asset.ticker ?? '').trim() && Number(asset.shares) > 0)
-      .map((asset) => ({ id: asset.id, name: asset.name, ticker: String(asset.ticker ?? '').trim(), shares: Number(asset.shares) }));
+      .map((asset) => ({ id: asset.id, name: asset.name, ticker: String(asset.ticker ?? '').trim(), shares: Number(asset.shares), amountIsManual: Boolean(asset.amountIsManual) }));
     if (targets.length === 0) return undefined;
     let disposed = false;
 
@@ -469,7 +470,10 @@ export const AssetManagementTab: React.FC = () => {
         updateAssetRef.current(result.target.id, {
           ...(ticker !== result.target.ticker ? { ticker } : {}),
           currentPrice: quote.price,
-          ...(amount !== undefined ? { amount } : {}),
+          // 手入力した現在評価額は株価×保有枚数で上書きしない（現在値だけ更新）。
+          ...(result.target.amountIsManual
+            ? { amountIsManual: true }
+            : amount !== undefined ? { amount } : {}),
         });
       });
     };
@@ -515,8 +519,8 @@ export const AssetManagementTab: React.FC = () => {
 
   // Helper to retrieve monthly amount for an expense item
   const getExpenseColAmount = (item: ExpenseItem, col: TimelineColumn): number => {
-    // 家賃口座は支出欄の基準額を毎月必ず引く。過去に生成された単月上書き値で、翌月以降が戻らないようにする。
-    if (String(item.name || '').replace(/[\s　]/g, '').includes('家賃')) return Number(item.amount) || 0;
+    // 家賃も単月上書き（月セルの手入力）を優先する。上書きが無い月は基準額。
+    // スプシ読み戻しは基準額と違う月だけ上書きにするため、翌月以降は戻らない。
     if (monthlyOverrides[item.id]?.[col.id] !== undefined) {
       return monthlyOverrides[item.id][col.id];
     }
@@ -527,13 +531,18 @@ export const AssetManagementTab: React.FC = () => {
   const columnTotals = timelineColumns.map((col) => {
     const incSum = incomes.reduce((sum, item) => sum + getIncomeColAmount(item, col), 0);
     const expSum = expenses.reduce((sum, item) => sum + getExpenseColAmount(item, col), 0);
-    const surplus = incSum - expSum;
+    // 計算行の手入力（スプシ編集）は計算値より優先する。
+    const manualIncome = manualCellOverrides.row_income_total?.[col.id];
+    const manualExpense = manualCellOverrides.row_expense_total?.[col.id];
+    const income = manualIncome !== undefined ? manualIncome : Math.round(incSum * 10) / 10;
+    const expense = manualExpense !== undefined ? -manualExpense : Math.round(expSum * 10) / 10;
+    const manualSurplus = manualCellOverrides.row_surplus?.[col.id];
     return {
       colId: col.id,
       col,
-      income: Math.round(incSum * 10) / 10,
-      expense: Math.round(expSum * 10) / 10,
-      surplus: Math.round(surplus * 10) / 10,
+      income,
+      expense,
+      surplus: manualSurplus !== undefined ? manualSurplus : Math.round((income - expense) * 10) / 10,
     };
   });
 
@@ -619,7 +628,7 @@ export const AssetManagementTab: React.FC = () => {
       timelineColumns.forEach((column) => {
         if (isPastMonth(column)) return;
         const colId = column.id;
-        const amount = cashPoolByCol[colId];
+        const amount = manualCellOverrides.prog_cash_pool?.[colId] ?? cashPoolByCol[colId];
         if (nextRow[colId] !== amount) {
           nextRow[colId] = amount;
           changed = true;
@@ -627,7 +636,7 @@ export const AssetManagementTab: React.FC = () => {
       });
       return changed ? { ...previous, prog_cash_pool: nextRow } : previous;
     });
-  }, [cashPoolSignature, setMonthlyOverrides]);
+  }, [cashPoolSignature, setMonthlyOverrides, manualCellOverrides]);
 
   // Style resolver: merges cell, row, and column styles
   const getResolvedStyle = (rowId: string, colId?: string): React.CSSProperties => {
@@ -775,11 +784,14 @@ export const AssetManagementTab: React.FC = () => {
       color: ['#0071e3', '#34c759', '#ff9500', '#af52de', '#ff2d55', '#5856d6', '#00c7be'][index % 7],
     }));
   // 4つ目: 配当実績の月額積み上げ棒グラフ（直近12か月、証券会社別＋銘柄別）。
-  const dividendActualSeries = buildDividendActualSeries(dividendStocks);
+  const dividendActualSeries = buildDividendActualSeries(dividendStocks, customLabels);
   const dividendActualMonths = buildDividendActualMonths(0);
-  const dividendActualMonthTotals = dividendActualMonths.map(({ monthKey }) => roundActual4(
-    dividendActualSeries.reduce((sum, item) => sum + (Number(dividendActuals[item.id]?.[monthKey]) || 0), 0),
-  ));
+  const dividendActualMonthTotals = dividendActualMonths.map(({ monthKey }) => {
+    const manualTotal = manualCellOverrides.row_dividend_actual_total?.[monthKey];
+    return manualTotal !== undefined ? manualTotal : roundActual4(
+      dividendActualSeries.reduce((sum, item) => sum + (Number(dividendActuals[item.id]?.[monthKey]) || 0), 0),
+    );
+  });
   const latestDividendActualTotal = [...dividendActualMonthTotals].reverse().find((total) => total > 0) ?? 0;
   const dividendActualYearTotal = roundActual4(dividendActualMonthTotals.reduce((sum, total) => sum + total, 0));
 
@@ -1057,7 +1069,8 @@ export const AssetManagementTab: React.FC = () => {
                 </td>
                 {timelineColumns.map((col) => {
                   const extra = cumulativeSurplusByCol[col.id] || 0;
-                  const estimatedNW = netWorthTotal + extra;
+                  const estimatedNW = manualCellOverrides.prog_total_net_worth?.[col.id]
+                    ?? (netWorthTotal + extra);
 
                   return (
                     <td

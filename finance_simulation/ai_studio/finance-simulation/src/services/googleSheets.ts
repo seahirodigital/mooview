@@ -71,6 +71,7 @@ export interface FinanceSheetState {
   customStyles?: { cells?: Record<string, unknown>; rows?: Record<string, unknown>; cols?: Record<string, unknown> };
   dividendActuals?: Record<string, Record<string, number>>;
   monthlySnapshots?: Record<string, unknown>;
+  manualCellOverrides?: Record<string, Record<string, number>>;
 }
 
 export interface FinanceCloudSnapshot {

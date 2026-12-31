@@ -150,6 +150,9 @@ function doGet(event) {
     assertAuthorized_(params.token);
     if (params.action !== 'read') throw new Error('未対応の操作です。');
     const spreadsheet = SpreadsheetApp.openById(required_(params.spreadsheetId, 'スプレッドシートID'));
+    const lock = LockService.getScriptLock();
+    lock.waitLock(30000);
+    try {
     const current = readState_(spreadsheet);
     // 可視シート側で削除された行を先に両側へ反映してから再結合する。
     // 先にreconcileすると削除行が相手側から復活するため、この順序を固定する。
@@ -158,6 +161,7 @@ function doGet(event) {
     state = reconcileState_(state, 'asset');
     if (!sameState_(current, state)) writeState_(spreadsheet, state, 'asset');
     return response_({ ok: true, state: state, revision: revisionOf_(state), updatedAt: syncUpdatedAt_(spreadsheet), message: 'スプレッドシートから最新データを読み込みました。' });
+    } finally { lock.releaseLock(); }
   } catch (error) {
     return response_({ ok: false, error: error.message || String(error) });
   }
@@ -172,12 +176,101 @@ function doPost(event) {
     const lock = LockService.getScriptLock();
     lock.waitLock(20000);
     try {
-      const written = writeState_(spreadsheet, request.state || {}, 'asset');
+      // アプリ側の古いstateのpushで、スプシ側の未同期編集を上書きしない。
+      // 保存済みstateと可視シートの差分（＝スプシ編集）を先に取り込み、
+      // その差分をpushされたstateへ重ねてから書く。
+      const saved = readState_(spreadsheet);
+      const fromSheet = refreshFromVisibleSheets_(spreadsheet, saved);
+      const merged = mergeSheetEdits_(saved, applyLedgerDeletion_(saved, fromSheet), request.state || {});
+      const written = writeState_(spreadsheet, merged, 'asset');
       return response_({ ok: true, state: written, revision: revisionOf_(written), updatedAt: syncUpdatedAt_(spreadsheet), message: 'Googleスプレッドシートへ保存しました。' });
     } finally { lock.releaseLock(); }
   } catch (error) {
     return response_({ ok: false, error: error.message || String(error) });
   }
+}
+
+/**
+ * スプシ側で編集された分（saved→fromSheetの差分）を、アプリからpushされた
+ * stateへ重ねる。同じ項目を両側で変えた場合はスプシ編集を優先する
+ * （「スプシに書いたのに上書きされる」を防ぐため）。
+ */
+function mergeSheetEdits_(saved, fromSheet, incoming) {
+  const result = normalizeState_(incoming || {});
+  const savedNorm = normalizeState_(saved || {});
+  const sheetNorm = normalizeState_(fromSheet || {});
+  ['assets', 'dividendStocks', 'incomes', 'expenses'].forEach(function (key) {
+    const savedById = {}; const sheetById = {};
+    savedNorm[key].forEach(function (item) { savedById[item.id] = item; });
+    sheetNorm[key].forEach(function (item) { sheetById[item.id] = item; });
+    result[key] = result[key].filter(function (item) {
+      // スプシで削除された行はpushで復活させない。
+      return !(savedById[item.id] && !sheetById[item.id]);
+    }).map(function (item) {
+      const sheetItem = sheetById[item.id];
+      if (sheetItem && JSON.stringify(sheetItem) !== JSON.stringify(savedById[item.id] || null)) {
+        return sheetItem;
+      }
+      // 手入力評価額は、古いアプリstate（株価再計算値）のpushで戻さない。
+      const savedItem = savedById[item.id];
+      if (savedItem && savedItem.amountIsManual && !item.amountIsManual) {
+        const kept = Object.assign({}, item, { amountIsManual: true });
+        if (savedItem.amount !== undefined) kept.amount = savedItem.amount;
+        if (savedItem.investedAmount !== undefined) kept.investedAmount = savedItem.investedAmount;
+        return kept;
+      }
+      return item;
+    });
+    sheetNorm[key].forEach(function (item) {
+      if (!savedById[item.id] && !result[key].some(function (candidate) { return candidate.id === item.id; })) {
+        result[key].push(item);
+      }
+    });
+  });
+  const mergeMonthMap = function (savedMap, sheetMap, targetMap) {
+    const out = {};
+    Object.keys(targetMap || {}).forEach(function (rowId) { out[rowId] = Object.assign({}, targetMap[rowId]); });
+    const rowIds = {};
+    [savedMap, sheetMap].forEach(function (map) {
+      Object.keys(map || {}).forEach(function (rowId) { rowIds[rowId] = true; });
+    });
+    Object.keys(rowIds).forEach(function (rowId) {
+      const months = {};
+      [savedMap, sheetMap].forEach(function (map) {
+        Object.keys((map || {})[rowId] || {}).forEach(function (month) { months[month] = true; });
+      });
+      Object.keys(months).forEach(function (month) {
+        const savedValue = savedMap && savedMap[rowId] ? savedMap[rowId][month] : undefined;
+        const sheetValue = sheetMap && sheetMap[rowId] ? sheetMap[rowId][month] : undefined;
+        if (sheetValue === savedValue) return;
+        if (!out[rowId]) out[rowId] = {};
+        if (sheetValue === undefined) delete out[rowId][month];
+        else out[rowId][month] = sheetValue;
+      });
+    });
+    return out;
+  };
+  result.monthlyOverrides = mergeMonthMap(savedNorm.monthlyOverrides, sheetNorm.monthlyOverrides, result.monthlyOverrides);
+  result.dividendActuals = mergeMonthMap(savedNorm.dividendActuals, sheetNorm.dividendActuals, result.dividendActuals);
+  result.manualCellOverrides = mergeMonthMap(savedNorm.manualCellOverrides, sheetNorm.manualCellOverrides,
+    Object.keys(result.manualCellOverrides || {}).length
+      ? result.manualCellOverrides : savedNorm.manualCellOverrides);
+  // 月末固定: スプシ編集（差分）を優先し、古いpushで保存済みを戻さない。
+  // アプリ側で新規に固定された月だけ取り込む。
+  const mergedSnapshots = Object.assign({}, result.monthlySnapshots);
+  Object.keys(savedNorm.monthlySnapshots || {}).forEach(function (monthKey) {
+    const sheetSnap = sheetNorm.monthlySnapshots[monthKey];
+    if (sheetSnap && JSON.stringify(sheetSnap) !== JSON.stringify(savedNorm.monthlySnapshots[monthKey])) {
+      mergedSnapshots[monthKey] = sheetSnap;
+    } else if (!sheetSnap && sheetNorm.monthlySnapshots
+      && Object.keys(sheetNorm.monthlySnapshots).length) {
+      delete mergedSnapshots[monthKey];
+    } else {
+      mergedSnapshots[monthKey] = savedNorm.monthlySnapshots[monthKey];
+    }
+  });
+  result.monthlySnapshots = mergedSnapshots;
+  return result;
 }
 
 /** finance_simulationタブの直接編集をstateへ読み戻し、Vercelへプッシュ通知する。
@@ -186,17 +279,31 @@ function doPost(event) {
 function handleLedgerEdit(event) {
   const spreadsheet = event && event.source;
   if (!spreadsheet) return;
-  const editedName = event.range.getSheet().getName();
+  const editedSheet = event.range.getSheet();
+  const editedName = editedSheet.getName();
   if (EDITABLE_SHEET_NAMES.indexOf(editedName) === -1) return;
   const lock = LockService.getScriptLock();
-  if (!lock.tryLock(10000)) return;
+  // ロックが取れないからと編集を取りこぼさない。待ってからシートを読み直す。
+  lock.waitLock(30000);
   try {
-    const current = readState_(spreadsheet);
-    let state = refreshFromVisibleSheets_(spreadsheet, current);
-    state = applyLedgerDeletion_(current, state);
-    state = carryEditedHoldingValues_(current, state, '資産一覧');
-    const written = writeState_(spreadsheet, state, 'asset');
-    notifyVercel_(written);
+    const syncFromSheet = function () {
+      const current = readState_(spreadsheet);
+      let state = refreshFromVisibleSheets_(spreadsheet, current);
+      state = applyLedgerDeletion_(current, state);
+      const written = writeState_(spreadsheet, state, 'asset');
+      notifyVercel_(written);
+      return written;
+    };
+    syncFromSheet();
+    // 再描画の最中に書かれた単一セル編集が、描画で上書きされていたら
+    // 編集値を戻して再度同期する（event.valueが編集直後の値）。
+    if (event.value !== undefined && event.range.getNumRows() === 1 && event.range.getNumColumns() === 1) {
+      const cell = editedSheet.getRange(event.range.getRow(), event.range.getColumn());
+      if (!cellValuesEqual_(cell.getValue(), event.value)) {
+        cell.setValue(textGuardValue_(event.value));
+        syncFromSheet();
+      }
+    }
   } finally { lock.releaseLock(); }
 }
 
@@ -278,6 +385,9 @@ function freezeMonthEndSnapshot() {
 
 function initializeFinanceSimulationSheet() {
   const spreadsheet = SpreadsheetApp.getActive();
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
   const current = readState_(spreadsheet);
   // 保存stateだけを正として描き直すと、保存側で実績が欠けていた場合に
   // シートに残っている値まで消してしまう。可視シートの値を先に読み戻して
@@ -285,6 +395,7 @@ function initializeFinanceSimulationSheet() {
   let state = refreshFromVisibleSheets_(spreadsheet, current);
   state = applyLedgerDeletion_(current, state);
   writeState_(spreadsheet, state, 'asset');
+  } finally { lock.releaseLock(); }
 }
 
 /**
@@ -296,14 +407,26 @@ function initializeFinanceSimulationSheet() {
 function mergePreservedState_(spreadsheet, state) {
   const incoming = normalizeState_(state || {});
   const existing = readState_(spreadsheet);
+  // 系列が丸ごと欠けている場合だけ保存済みで補う（古いクライアント対策）。
+  // 系列が存在する場合はその中身を正とし、月セルを消した削除も反映する。
   const actuals = {};
-  [existing.dividendActuals, incoming.dividendActuals].forEach(function (source) {
-    Object.keys(source || {}).forEach(function (stockId) {
-      actuals[stockId] = Object.assign({}, actuals[stockId] || {}, source[stockId] || {});
-    });
+  Object.keys(existing.dividendActuals || {}).forEach(function (stockId) {
+    actuals[stockId] = Object.assign({}, existing.dividendActuals[stockId]);
+  });
+  Object.keys(incoming.dividendActuals || {}).forEach(function (stockId) {
+    actuals[stockId] = Object.assign({}, incoming.dividendActuals[stockId]);
   });
   incoming.dividendActuals = actuals;
-  incoming.monthlySnapshots = Object.assign({}, incoming.monthlySnapshots, existing.monthlySnapshots);
+  // 月末固定も同様: 何か入っていれば入力側を正とし、行削除を反映する。
+  if (!Object.keys(incoming.monthlySnapshots || {}).length) {
+    incoming.monthlySnapshots = existing.monthlySnapshots;
+  }
+  if (!Object.keys(incoming.manualCellOverrides || {}).length
+    && Object.keys(existing.manualCellOverrides || {}).length
+    && !(state && state.manualCellOverrides)) {
+    incoming.manualCellOverrides = existing.manualCellOverrides;
+  }
+  // manualCellOverridesが明示的に空の場合は、計算行の手入力を消したものとして扱う。
   return incoming;
 }
 
@@ -366,7 +489,7 @@ function monthIndexOfKey_(key) {
  * 見出し行から月列を特定する。expected: [{key,label}]（既知の月と表示名）。
  * 「M月」だけの見出しは、年付き見出しや並び順から年を補う。
  */
-function resolveMonthColumns_(headers, expected) {
+function resolveMonthColumns_(headers, expected, knownHeaders) {
   const labelToKey = {};
   const labelCounts = {};
   (expected || []).forEach(function (entry) {
@@ -379,13 +502,27 @@ function resolveMonthColumns_(headers, expected) {
     // 並び順からの年補完（下記）に任せる。
     if (entry.label && labelCounts[entry.label] === 1) labelToKey[entry.label] = entry.key;
   });
+  const known = {};
+  (knownHeaders || []).forEach(function (header) { known[header] = true; });
   const entries = [];
   headers.forEach(function (header, col) {
     const text = normCellText_(header);
     if (!text) return;
     if (labelToKey[text]) { entries.push({ col: col, key: labelToKey[text] }); return; }
     const parsed = parseMonthHeader_(header);
-    if (parsed) entries.push({ col: col, key: parsed.key || null, month: parsed.month || null });
+    if (parsed) { entries.push({ col: col, key: parsed.key || null, month: parsed.month || null }); return; }
+    // 月見出しを書き換えた列（例:「10月分」）は、月列候補の中の並び順で月を特定する。
+    if (!known[text] && (expected || []).length) entries.push({ col: col, key: null, renamed: true });
+  });
+  const takenKeys = {};
+  entries.forEach(function (entry) { if (entry.key) takenKeys[entry.key] = true; });
+  const freeExpected = (expected || []).filter(function (entry) { return !takenKeys[entry.key]; });
+  let freeIndex = 0;
+  entries.forEach(function (entry) {
+    if (entry.renamed && freeExpected[freeIndex]) {
+      entry.key = freeExpected[freeIndex].key;
+      freeIndex += 1;
+    }
   });
   // 年不明の「M月」は、最も近い年付き月列から並び順（連続月）で年を補う。
   entries.forEach(function (entry, position) {
@@ -428,6 +565,13 @@ const LEDGER_SECTION_TITLES = [
 /** 見出し名でセクションを特定する（どの行・列にあってもよい）。 */
 function locateLedgerSections_(grid) {
   const found = {};
+  const signatures = [
+    ['assets', ['資産名称', '現在評価額 (万円)']],
+    ['dividends', ['銘柄名称', '投資額 (万円)']],
+    ['snapshots', ['月', '純資産']],
+    ['actuals', ['銘柄', '同期用ID']],
+    ['monthly', ['項目名', '同期用ID']],
+  ];
   grid.forEach(function (row, rowIndex) {
     (row || []).forEach(function (value, colIndex) {
       const text = normCellText_(value);
@@ -438,6 +582,20 @@ function locateLedgerSections_(grid) {
         }
       });
     });
+  });
+  // セクション見出しを書き換えた場合は、列見出しの組み合わせで特定する。
+  signatures.forEach(function (entry) {
+    if (found[entry[0]]) return;
+    for (let rowIndex = 0; rowIndex < grid.length; rowIndex += 1) {
+      const texts = (grid[rowIndex] || []).map(function (value) { return normCellText_(value); });
+      const hit = entry[1].every(function (header) { return texts.indexOf(header) >= 0; });
+      const monthHit = entry[0] !== 'actuals' && entry[0] !== 'monthly'
+        || texts.some(function (text) { return !!parseMonthHeader_(text); });
+      if (hit && monthHit) {
+        found[entry[0]] = { titleRow: Math.max(1, rowIndex), titleCol: 1, title: '' };
+        break;
+      }
+    }
   });
   return found;
 }
@@ -494,7 +652,15 @@ function readLedgerSection_(grid, sections, key, fallback, knownHeaders, expecte
   }
   const headers = (grid[headerRow - 1] || []).map(function (value) { return normCellText_(value); });
   const headerMap = headerMapOf_(headers);
-  const monthCols = resolveMonthColumns_(headers, expectedMonths || []);
+  // 列見出しを書き換えた場合は、元の列位置にある未知の見出しをその列として読む。
+  const knownOrder = knownHeaders || (fallback && fallback.headers) || [];
+  knownOrder.forEach(function (header, index) {
+    if (headerMap[header] === undefined && headers[index]
+      && knownOrder.indexOf(headers[index]) < 0 && !parseMonthHeader_(headers[index])) {
+      headerMap[header] = index;
+    }
+  });
+  const monthCols = resolveMonthColumns_(headers, expectedMonths || [], knownHeaders || (fallback && fallback.headers) || []);
   const rows = []; const rowNums = [];
   for (let rowNum = firstRow; rowNum <= Math.min(lastRow, grid.length); rowNum += 1) {
     const row = grid[rowNum - 1] || [];
@@ -576,7 +742,7 @@ function writeLedgerSection_(sheet, grid, spec) {
     });
     spec.rows.forEach(function (row, rowIndex) {
       writeSpecRow_(sheet, grid, spec, startRow + 2 + rowIndex,
-        headerMapOf_(spec.headers), resolveMonthColumns_(spec.headers, expectedMonths), row);
+        headerMapOf_(spec.headers), resolveMonthColumns_(spec.headers, expectedMonths, spec.headers), row);
     });
     writeOrderValues_(sheet, grid, spec, spec.rows.map(function (_, index) { return startRow + 2 + index; }),
       headerMapOf_(spec.headers));
@@ -596,7 +762,7 @@ function writeLedgerSection_(sheet, grid, spec) {
   // 不足する列見出しは右端へ足す（既存の列順は変えない）。
   let headers = (grid[headerRow - 1] || []).map(function (value) { return normCellText_(value); });
   let headerMap = headerMapOf_(headers);
-  let monthCols = resolveMonthColumns_(headers, expectedMonths);
+  let monthCols = resolveMonthColumns_(headers, expectedMonths, spec.headers);
   const monthColByKey = {};
   monthCols.forEach(function (entry) { monthColByKey[entry.key] = entry.col; });
   const appendHeader = function (header, monthKey) {
@@ -620,12 +786,18 @@ function writeLedgerSection_(sheet, grid, spec) {
     setCellIfChanged_(sheet, grid, headerRow, insertCol, header);
     headers = (grid[headerRow - 1] || []).map(function (value) { return normCellText_(value); });
     headerMap = headerMapOf_(headers);
-    monthCols = resolveMonthColumns_(headers, expectedMonths);
+    monthCols = resolveMonthColumns_(headers, expectedMonths, spec.headers);
     Object.keys(monthColByKey).forEach(function (key) { delete monthColByKey[key]; });
     monthCols.forEach(function (entry) { monthColByKey[entry.key] = entry.col; });
   };
-  spec.headers.forEach(function (header) {
+  spec.headers.forEach(function (header, index) {
     if (monthHeaderLabels[header] || headerMap[header] !== undefined) return;
+    // 見出しを書き換えた列は元の位置の列をそのまま使う（重複列を足さない）。
+    if (headers[index] && spec.headers.indexOf(headers[index]) < 0
+      && !parseMonthHeader_(headers[index])) {
+      headerMap[header] = index;
+      return;
+    }
     appendHeader(header);
   });
   // 月列は月キーごとに不足を判定する（同じ「10月」でも年が違えば別列）。
@@ -873,7 +1045,8 @@ function writeLedgerSheet_(spreadsheet, state) {
     .concat(['同期用ID']);
   const actualExpectedMonths = sharedMonths;
   const actualSeries = DIVIDEND_ACTUAL_BROKERS.map(function (broker) {
-    return { id: broker.id, label: broker.label, nameKeys: [broker.label] };
+    const label = labelFor_(state, broker.id, broker.label);
+    return { id: broker.id, label: label, nameKeys: [label, broker.label] };
   }).concat(state.dividendStocks.map(function (d) {
     return { id: d.id, label: (d.ticker || '') + ' ' + (d.name || ''),
       nameKeys: [(d.ticker || '') + ' ' + (d.name || ''), d.name, d.ticker] };
@@ -888,6 +1061,8 @@ function writeLedgerSheet_(spreadsheet, state) {
   // アプリの配当実績グラフと同一の月次合計（証券会社別＋銘柄別、小数4桁丸め）。
   const totalMonthCells = {};
   months.forEach(function (m) {
+    const manualTotal = manualCellValue_(state, 'row_dividend_actual_total', m);
+    if (manualTotal !== undefined) { totalMonthCells[m] = manualTotal; return; }
     const total = actualSeries.reduce(function (sum, seriesItem) {
       return sum + number_(state.dividendActuals[seriesItem.id] && state.dividendActuals[seriesItem.id][m]);
     }, 0);
@@ -1042,11 +1217,15 @@ function incomeColAmount_(state, item, column) {
 }
 
 function expenseColAmount_(state, item, column) {
-  // アプリと同一: 家賃は基準額を毎月必ず引く（単月上書きで戻らない）。
-  if (String(item.name || '').replace(/[\s　]/g, '').indexOf('家賃') >= 0) return number_(item.amount);
+  // 家賃も単月上書き（月セルの手入力）を優先する。上書きは基準額と違う
+  // 月だけに付くため、翌月以降が古い値に戻ることはない。
   const override = state.monthlyOverrides[item.id] && state.monthlyOverrides[item.id][column.id];
   if (override !== undefined) return number_(override);
   return number_(item.amount);
+}
+function manualCellValue_(state, rowId, monthKey) {
+  const row = state.manualCellOverrides && state.manualCellOverrides[rowId];
+  return row && row[monthKey] !== undefined ? number_(row[monthKey]) : undefined;
 }
 
 /**
@@ -1060,13 +1239,21 @@ function monthlyMatrixRows_(state) {
   const currentIdxRaw = columns.findIndex(function (column) { return column.isCurrent; });
   const currentIdx = currentIdxRaw >= 0 ? currentIdxRaw : 0;
 
+  // 計算行の手入力（manualCellOverrides）は計算値より優先する。
   const incomeTotals = columns.map(function (column) {
-    return round1_(state.incomes.reduce(function (sum, item) { return sum + incomeColAmount_(state, item, column); }, 0));
+    const manual = manualCellValue_(state, 'row_income_total', column.id);
+    return manual !== undefined ? manual
+      : round1_(state.incomes.reduce(function (sum, item) { return sum + incomeColAmount_(state, item, column); }, 0));
   });
   const expenseTotals = columns.map(function (column) {
-    return round1_(state.expenses.reduce(function (sum, item) { return sum + expenseColAmount_(state, item, column); }, 0));
+    const manual = manualCellValue_(state, 'row_expense_total', column.id);
+    return manual !== undefined ? -manual
+      : round1_(state.expenses.reduce(function (sum, item) { return sum + expenseColAmount_(state, item, column); }, 0));
   });
-  const surplus = columns.map(function (_, index) { return round1_(incomeTotals[index] - expenseTotals[index]); });
+  const surplus = columns.map(function (column, index) {
+    const manual = manualCellValue_(state, 'row_surplus', column.id);
+    return manual !== undefined ? manual : round1_(incomeTotals[index] - expenseTotals[index]);
+  });
 
   const cumulativeSurplus = [];
   let running = 0;
@@ -1113,15 +1300,25 @@ function monthlyMatrixRows_(state) {
     + Math.round(customTotal);
 
   const progValue = function (rowId, column, fallback) {
+    const manual = manualCellValue_(state, rowId, column.id);
+    if (manual !== undefined) return manual;
     const override = overrides[rowId] && overrides[rowId][column.id];
     return override !== undefined ? number_(override) : fallback;
   };
   const rows = [];
-  const push = function (row) { rows.push(row); };
+  const push = function (row) {
+    const customCategory = state.customLabels && state.customLabels['cf_category_' + row.syncId];
+    if (customCategory !== undefined) row.category = customCategory;
+    rows.push(row);
+  };
 
   push({ category: '資産', name: labelFor_(state, 'prog_total_net_worth', '総純資産推計'), kind: 'computed',
     syncId: 'prog_total_net_worth',
-    values: columns.map(function (_, index) { return Math.round(netWorthTotal + (cumulativeSurplus[index] || 0)); }) });
+    values: columns.map(function (column, index) {
+      const manual = manualCellValue_(state, 'prog_total_net_worth', column.id);
+      return manual !== undefined ? manual
+        : Math.round(netWorthTotal + (cumulativeSurplus[index] || 0));
+    }) });
   push({ category: '', name: labelFor_(state, 'prog_core_stocks', 'コア株式 (S&P500)'), kind: 'prog',
     syncId: 'prog_core_stocks',
     values: columns.map(function (column) {
@@ -1135,6 +1332,8 @@ function monthlyMatrixRows_(state) {
   push({ category: '', name: labelFor_(state, 'prog_cash_pool', '現金・投資余力累積'), kind: 'prog',
     syncId: 'prog_cash_pool',
     values: columns.map(function (column, index) {
+      const manual = manualCellValue_(state, 'prog_cash_pool', column.id);
+      if (manual !== undefined) return manual;
       return isPastColumn_(column) ? cashPool[index] : progValue('prog_cash_pool', column, cashPool[index]);
     }) });
   push({ category: '', name: labelFor_(state, 'prog_illiquid', '金・確定拠出・他'), kind: 'prog',
@@ -1239,7 +1438,7 @@ function writeMonthlyMatrix_(sheet, grid, state, sharedMonths) {
  * 家計CFの月次表を読み戻す。列は見出し名・月見出し、行は同期用ID→項目名で
  * 特定する。旧レイアウト（収支/項目名/分類/月額の項目リスト）も受ける。
  */
-function readMonthlyMatrix_(grid, sections, result) {
+function readMonthlyMatrix_(grid, sections, result, previousState) {
   const categoryHeader = labelFor_(result, 'header_category', '区分');
   const nameHeader = labelFor_(result, 'header_name', '項目名');
   const columns = timelineColumnsOf_(result);
@@ -1287,40 +1486,166 @@ function readMonthlyMatrix_(grid, sections, result) {
   }
 
   const overrides = result.monthlyOverrides || (result.monthlyOverrides = {});
+  const manual = result.manualCellOverrides || (result.manualCellOverrides = {});
   const seenIncomeIds = {};
   const seenExpenseIds = {};
   let cfSection = '';
   let sawItemRow = false;
+  const pendingComputedRows = [];
 
-  // 月列は月見出しで対応付ける。マージ方式: 列が消えた月だけでなく、
-  // 空セルでも既存の上書き値を保持する（描画漏れ・部分読みで消さない。
-  // 明示的に消したい場合は0を入力する）。
-  const applyMonthCells = function (rowId, row) {
+  // 前回表示値（保存済みstateから再計算）との差分で手入力を判定する。
+  // 基準月額や配当計算が変わっただけの月セルを、手入力として凍結しない。
+  const previous = normalizeState_(previousState || result);
+  const prevMatrix = monthlyMatrixRows_(previous);
+  const prevRowValues = {};
+  const prevRowMeta = {};
+  prevMatrix.rows.forEach(function (row) {
+    const byMonth = {};
+    prevMatrix.columns.forEach(function (column, index) { byMonth[column.id] = row.values[index]; });
+    prevRowValues[row.syncId] = byMonth;
+    prevRowMeta[row.syncId] = row;
+  });
+  const columnByKey = {};
+  columns.forEach(function (column) { columnByKey[column.id] = column; });
+
+  // 見出し（区分・項目名・月）の書き換えをカスタムラベルとして保持する。
+  if (!result.customLabels) result.customLabels = {};
+  if (section.headerMap[categoryHeader] === undefined && section.headers[0]) {
+    result.customLabels.header_category = section.headers[0];
+  }
+  if (section.headerMap[nameHeader] === undefined && section.headers[1]) {
+    result.customLabels.header_name = section.headers[1];
+  }
+  section.monthCols.forEach(function (entry) {
+    const headerText = section.headers[entry.col];
+    const expected = expectedMonths.filter(function (item) { return item.key === entry.key; })[0];
+    if (headerText && expected && headerText !== expected.label) {
+      result.customLabels['header_month_' + entry.key] = headerText;
+    }
+  });
+
+  const getCell = function (row, name, fallbackName, fallbackCol) {
+    if (section.headerMap[name] !== undefined) return section.get(row, name);
+    if (fallbackName && section.headerMap[fallbackName] !== undefined) return section.get(row, fallbackName);
+    return fallbackCol === undefined ? '' : row[fallbackCol];
+  };
+  const isEmptyCell = function (value) {
+    return value === '' || value === null || value === undefined;
+  };
+  // 収入・支出の月セル: 前回表示と違う値だけを単月上書きにする。
+  // 空にしたら上書きを消して基準額・計算値に戻す。0は明示値として残す。
+  const applyMonthCells = function (rowId, row, expectedForMonth) {
     const next = Object.assign({}, overrides[rowId] || {});
+    const prevValues = prevRowValues[rowId] || {};
     section.monthCols.forEach(function (entry) {
       const value = row[entry.col];
-      if (isSaneMonthValue_(value)) next[entry.key] = number_(value);
+      const prevDisplayed = prevValues[entry.key];
+      if (isEmptyCell(value)) {
+        if (prevDisplayed !== undefined && prevDisplayed !== '') delete next[entry.key];
+        return;
+      }
+      if (!isSaneMonthValue_(value)) return;
+      const num = number_(value);
+      if (prevDisplayed !== undefined && prevDisplayed !== '' && num === number_(prevDisplayed)) {
+        // 未編集。既存の上書きだけ保持し、新規の凍結はしない。
+        if (next[entry.key] !== undefined && number_(next[entry.key]) !== num) delete next[entry.key];
+        return;
+      }
+      const expected = expectedForMonth ? expectedForMonth(entry.key) : undefined;
+      if (expected !== undefined && num === number_(expected)) delete next[entry.key];
+      else next[entry.key] = num;
     });
     overrides[rowId] = next;
   };
-  const getCell = function (row, name, fallbackName) {
-    if (section.headerMap[name] !== undefined) return section.get(row, name);
-    return fallbackName ? section.get(row, fallbackName) : '';
+  // 計算行（資産推移・小計・余剰・総純資産）の月セル: 手入力として保持し、
+  // 空にするか計算値に戻したら手入力を消す。判定は全項目読み取り後に行う。
+  const queueComputedRow = function (syncId, row) {
+    pendingComputedRows.push({ syncId: syncId, row: row });
+  };
+  const applyComputedRows = function () {
+    pendingComputedRows.forEach(function (pending) {
+      const syncId = pending.syncId;
+      const row = pending.row;
+      const clone = normalizeState_(result);
+      if (clone.manualCellOverrides[syncId]) delete clone.manualCellOverrides[syncId];
+      const computedMatrix = monthlyMatrixRows_(clone);
+      const computedRow = computedMatrix.rows.filter(function (candidate) {
+        return candidate.syncId === syncId;
+      })[0];
+      const computedValues = {};
+      if (computedRow) {
+        computedMatrix.columns.forEach(function (column, index) {
+          computedValues[column.id] = computedRow.values[index];
+        });
+      }
+      const nextManual = Object.assign({}, manual[syncId] || {});
+      const prevValues = prevRowValues[syncId] || {};
+      section.monthCols.forEach(function (entry) {
+        const value = row[entry.col];
+        const prevDisplayed = prevValues[entry.key];
+        if (isEmptyCell(value)) {
+          if (prevDisplayed !== undefined && prevDisplayed !== '') delete nextManual[entry.key];
+          return;
+        }
+        if (!isSaneMonthValue_(value)) return;
+        const num = number_(value);
+        if (prevDisplayed !== undefined && prevDisplayed !== '' && num === number_(prevDisplayed)) return;
+        const computed = computedValues[entry.key];
+        if (computed !== undefined && num === number_(computed)) delete nextManual[entry.key];
+        else nextManual[entry.key] = num;
+      });
+      if (Object.keys(nextManual).length) manual[syncId] = nextManual;
+      else delete manual[syncId];
+      if (syncId.indexOf('prog_') === 0) {
+        const nextOverride = Object.assign({}, overrides[syncId] || {});
+        Object.keys(nextManual).forEach(function (month) { nextOverride[month] = nextManual[month]; });
+        overrides[syncId] = nextOverride;
+      }
+    });
+  };
+  const captureRowLabels = function (syncId, name, category, defaultName) {
+    if (!syncId) return;
+    if (defaultName) {
+      const prevName = labelFor_(previous, syncId, defaultName);
+      if (name && name !== prevName) result.customLabels[syncId] = name;
+      else if (!name && result.customLabels[syncId]) delete result.customLabels[syncId];
+    }
+    const prevCategory = prevRowMeta[syncId] ? prevRowMeta[syncId].category : undefined;
+    if (prevCategory !== undefined && category !== prevCategory) {
+      if (category) result.customLabels['cf_category_' + syncId] = category;
+      else delete result.customLabels['cf_category_' + syncId];
+    }
   };
 
   values.forEach(function (row) {
-    const category = normCellText_(getCell(row, categoryHeader, '区分'));
-    const name = normCellText_(getCell(row, nameHeader, '項目名'));
+    const category = normCellText_(getCell(row, categoryHeader, '区分', 0));
+    const name = normCellText_(getCell(row, nameHeader, '項目名', 1));
     const syncId = normCellText_(section.get(row, '同期用ID'));
-    // 同期用ID列が無くても、見出し行・合計行は名前で判別する。
-    if (syncId === 'sec_income' || name.indexOf('【1. 入金') === 0) { cfSection = 'income'; return; }
-    if (syncId === 'sec_expense' || name.indexOf('【2. 出金') === 0) { cfSection = 'expense'; return; }
-    const computedNames = ['総純資産推計', '収入小計', '支出小計', '差引余剰 (投資積立原資)'];
-    if (['prog_total_net_worth', 'row_income_total', 'row_expense_total', 'row_surplus'].indexOf(syncId) >= 0) return;
-    if (!syncId && computedNames.indexOf(name) >= 0) return;
-    if (syncId.indexOf('prog_') === 0) { applyMonthCells(syncId, row); return; }
+    if (syncId === 'sec_income' || name.indexOf('【1. 入金') === 0) {
+      cfSection = 'income';
+      captureRowLabels('sec_income', name, category, '【1. 入金（月次収入内訳）】');
+      return;
+    }
+    if (syncId === 'sec_expense' || name.indexOf('【2. 出金') === 0) {
+      cfSection = 'expense';
+      captureRowLabels('sec_expense', name, category, '【2. 出金（生活費の出費・固定費・変動費・税金・特損）】');
+      return;
+    }
+    const computedDefaults = {
+      prog_total_net_worth: '総純資産推計', row_income_total: '収入小計',
+      row_expense_total: '支出小計', row_surplus: '差引余剰 (投資積立原資)',
+    };
+    if (computedDefaults[syncId]) {
+      captureRowLabels(syncId, name, category, computedDefaults[syncId]);
+      queueComputedRow(syncId, row);
+      return;
+    }
+    if (syncId.indexOf('prog_') === 0) {
+      captureRowLabels(syncId, name, category, prevRowMeta[syncId] ? prevRowMeta[syncId].name : name);
+      queueComputedRow(syncId, row);
+      return;
+    }
     if (!name && !syncId) return;
-    // 他セクションの見出し・日付化した月見出し・既定名だけの空行・異常金額は項目にしない。
     if (category.indexOf('【') === 0 || name.indexOf('【') === 0) return;
     if (isDateLikeName_(name)) return;
     const baseCell = section.get(row, '同期用基準月額 (万円)');
@@ -1338,19 +1663,29 @@ function readMonthlyMatrix_(grid, sections, result) {
     else if (result.incomes.some(function (item) { return item.name === name; })) kind = 'income';
     else if (result.expenses.some(function (item) { return item.name === name; })) kind = 'expense';
     if (!kind) return;
+    // 区分列に「収入」「支出」と書き換えたら、その区分へ移す。
+    const prevCategory = syncId && prevRowMeta[syncId] ? prevRowMeta[syncId].category : undefined;
+    if ((category === '収入' || category === '支出') && category !== prevCategory) {
+      kind = category === '収入' ? 'income' : 'expense';
+    }
     sawItemRow = true;
 
-    const list = kind === 'income' ? result.incomes : result.expenses;
-    // 同期用ID優先、無ければ項目名で同一行とみなす（IDは既存を保持）。
-    let item = (syncId && list.filter(function (candidate) { return candidate.id === syncId; })[0])
-      || list.filter(function (candidate) {
+    const sourceList = kind === 'income' ? result.incomes : result.expenses;
+    const otherList = kind === 'income' ? result.expenses : result.incomes;
+    let item = (syncId && sourceList.filter(function (candidate) { return candidate.id === syncId; })[0])
+      || (syncId && otherList.filter(function (candidate) { return candidate.id === syncId; })[0])
+      || sourceList.filter(function (candidate) {
         return candidate.name === name && !(kind === 'income' ? seenIncomeIds : seenExpenseIds)[candidate.id];
       })[0];
     if (!item) {
       item = kind === 'income'
         ? { id: syncId || Utilities.getUuid(), name: name, amount: 0, category: 'other', isRecurring: true, note: '' }
         : { id: syncId || Utilities.getUuid(), name: name, amount: 0, category: 'other', note: '' };
-      list.push(item);
+      sourceList.push(item);
+    } else if (otherList.indexOf(item) >= 0) {
+      otherList.splice(otherList.indexOf(item), 1);
+      sourceList.push(item);
+      if (kind === 'income' && item.isRecurring === undefined) item.isRecurring = true;
     }
     if (name) item.name = name;
     const syncCategory = section.get(row, '同期用分類');
@@ -1365,11 +1700,16 @@ function readMonthlyMatrix_(grid, sections, result) {
     }
     const note = section.get(row, '同期用備考');
     if (note !== undefined && note !== null && section.headerMap['同期用備考'] !== undefined) item.note = String(note);
-    // 配当収入行はアプリでも計算表示のみ（編集不可）のため月セルは読み戻さない。
-    if (!(kind === 'income' && (item.id === 'inc_dividend' || item.category === 'dividend'))) {
-      applyMonthCells(item.id, row);
-    }
+    captureRowLabels(item.id, '', category, '');
+    // 配当収入行も含め、月セル手入力は単月上書きとして保持する。
+    const isDividendIncome = kind === 'income' && (item.id === 'inc_dividend' || item.category === 'dividend');
+    applyMonthCells(item.id, row, function (monthKey) {
+      const column = columnByKey[monthKey];
+      if (isDividendIncome && column) return dividendForColumn_(result, column);
+      return number_(item.amount);
+    });
   });
+  applyComputedRows();
 
   // シートで削除された収入・支出行はstateからも削除する。
   // ただし片方の区分しか読めていない部分読みでは、もう片方を全削除しない。
@@ -1426,6 +1766,8 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
   });
   result.monthlyOverrides = mergedOverrides;
 
+  const previousAssetsAll = result.assets.slice();
+  const previousStocksAll = result.dividendStocks.slice();
   const assetSection = readLedgerSection_(grid, sections, 'assets', L.assets);
   // 見出し行を特定できない部分読みでは既存資産を丸ごと置き換えない。
   if (assetSection.rows.length && assetSection.headerMap['資産名称'] !== undefined) {
@@ -1433,7 +1775,9 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
     const usedAssetIds = {};
     result.assets = assetSection.rows.filter(function (row) {
       const name = normCellText_(assetSection.get(row, '資産名称'));
-      return name && name.indexOf('【') !== 0 && !isDateLikeName_(name);
+      // 資産名称を空にしただけでは行を消さない（同期用IDがあれば既存行として読む）。
+      return (name || normCellText_(assetSection.get(row, '同期用ID')))
+        && name.indexOf('【') !== 0 && !isDateLikeName_(name);
     }).map(function (row) {
       const get = function (header) { return assetSection.get(row, header); };
       const name = normCellText_(get('資産名称'));
@@ -1447,16 +1791,74 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
         return !usedAssetIds[asset.id] && ticker && normalizeTicker_(asset.ticker) === normalizeTicker_(ticker);
       })[0];
       if (previous) usedAssetIds[previous.id] = true;
-      return assetFromRow_({
+      const amountCell = get('現在評価額 (万円)');
+      const sharesCell = get('保有枚数/口数');
+      const priceCell = get('現在値');
+      // 現在評価額を手入力したら、その値を正とする（株価×保有枚数の自動
+      // 再計算で上書きしない）。保有枚数・現在値だけを変えた場合は再計算に戻す。
+      let amountIsManual = previous ? !!previous.amountIsManual : false;
+      if (previous && amountCell !== '' && amountCell !== null && amountCell !== undefined
+        && number_(amountCell) !== number_(previous.amount)) {
+        amountIsManual = true;
+      } else if (previous
+        && ((sharesCell !== '' && sharesCell !== null && sharesCell !== undefined
+            && number_(sharesCell) !== number_(previous.shares))
+          || (priceCell !== '' && priceCell !== null && priceCell !== undefined
+            && number_(priceCell) !== number_(previous.currentPrice)))) {
+        amountIsManual = false;
+      }
+      const asset = assetFromRow_({
         id: normCellText_(get('同期用ID')) || (previous && previous.id) || '',
-        category: assetCategoryKey_(result, get('区分')), name: name, ticker: ticker,
+        category: assetCategoryKey_(result, get('区分')),
+        name: name || (previous && previous.name) || '', ticker: ticker,
         institution: get('口座 / 機関'), shares: get('保有枚数/口数'), averageCost: get('平均取得単価'),
         currentPrice: get('現在値'), amount: get('現在評価額 (万円)'),
         estimatedYield: get('想定利回り'), payoutMonths: get('支払月'), payoutDay: get('支払日'),
         note: get('備考'),
         linkedDividendId: normCellText_(get('同期用連携ID')) || (previous && previous.linkedDividendId) || '',
+        amountIsManual: amountIsManual,
+        estimatedYieldIsManual: previous && number_(get('想定利回り')) !== number_(previous.estimatedYield)
+          ? true : !!(previous && previous.estimatedYieldIsManual),
       });
+      asset._shareCell = get('構成比');
+      asset._orderCell = get('順序');
+      asset._amountEdited = !!(previous
+        && ((amountCell !== '' && amountCell !== null && amountCell !== undefined
+            && number_(amountCell) !== number_(previous.amount))
+          || ((amountCell === '' || amountCell === null || amountCell === undefined)
+            && number_(previous.amount) !== 0)));
+      return asset;
     });
+    // 構成比（計算列）を書き換えたら、評価額へ換算して連動させる
+    // （無言で戻さない）。現在評価額自体を変えた行は評価額を優先する。
+    const totalForShare = result.assets.reduce(function (sum, a) { return sum + number_(a.amount); }, 0);
+    result.assets.forEach(function (asset) {
+      const shareText = normCellText_(asset._shareCell).replace('%', '');
+      const shareValue = shareText === '' ? NaN : Number(shareText);
+      delete asset._shareCell;
+      const amountEdited = asset._amountEdited;
+      delete asset._amountEdited;
+      if (!isFinite(shareValue) || shareValue < 0 || shareValue >= 100 || amountEdited) return;
+      const computedShare = totalForShare > 0
+        ? Math.round(number_(asset.amount) / totalForShare * 1000) / 10 : 0;
+      if (Math.abs(shareValue - computedShare) <= 0.05) return;
+      const others = totalForShare - number_(asset.amount);
+      asset.amount = Math.round(others * shareValue / (100 - shareValue) * 10) / 10;
+      asset.amountIsManual = true;
+    });
+    // 順序列を書き換えたら、その順序で並び替える。
+    const orderValues = result.assets.map(function (asset) {
+      const value = asset._orderCell;
+      delete asset._orderCell;
+      return value === '' || value === null || value === undefined ? NaN : Number(value);
+    });
+    if (orderValues.every(function (value) { return isFinite(value); })
+      && orderValues.some(function (value, index) { return value !== index + 1; })) {
+      result.assets = result.assets
+        .map(function (asset, index) { return { asset: asset, order: orderValues[index], index: index }; })
+        .sort(function (a, b) { return a.order - b.order || a.index - b.index; })
+        .map(function (entry) { return entry.asset; });
+    }
   }
   const dividendSection = readLedgerSection_(grid, sections, 'dividends', L.dividends);
   if (dividendSection.rows.length
@@ -1466,7 +1868,8 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
     result.dividendStocks = dividendSection.rows.filter(function (row) {
       const name = normCellText_(dividendSection.get(row, '銘柄名称'));
       const ticker = normCellText_(dividendSection.get(row, 'ティッカー'));
-      return (name || ticker) && name.indexOf('【') !== 0 && !isDateLikeName_(name);
+      return (name || ticker || normCellText_(dividendSection.get(row, '同期用ID')))
+        && name.indexOf('【') !== 0 && !isDateLikeName_(name);
     }).map(function (row) {
       const get = function (header) { return dividendSection.get(row, header); };
       const name = normCellText_(get('銘柄名称'));
@@ -1490,9 +1893,25 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
         frequency = 'custom';
         if (!customFrequencyLabel) customFrequencyLabel = frequencyText.replace(/\s*\([0-9/]+月\)\s*$/, '');
       }
-      return dividendFromRow_({
+      const investedCell = get('投資額 (万円)');
+      const divSharesCell = get('保有枚数/口数');
+      const divPriceCell = get('現在値');
+      let divAmountIsManual = previous ? !!previous.amountIsManual : false;
+      if (previous && investedCell !== '' && investedCell !== null && investedCell !== undefined
+        && number_(investedCell) !== number_(previous.investedAmount)) {
+        divAmountIsManual = true;
+      } else if (previous
+        && ((divSharesCell !== '' && divSharesCell !== null && divSharesCell !== undefined
+            && number_(divSharesCell) !== number_(previous.shares))
+          || (divPriceCell !== '' && divPriceCell !== null && divPriceCell !== undefined
+            && number_(divPriceCell) !== number_(previous.currentPrice)))) {
+        divAmountIsManual = false;
+      }
+      const stock = dividendFromRow_({
         id: normCellText_(get('同期用ID')) || (previous && previous.id) || '',
-        ticker: ticker, name: name, market: keyOfLabel_(MARKET_LABELS, marketName),
+        ticker: ticker || (previous && previous.ticker) || '',
+        name: name || (previous && previous.name) || '',
+        market: keyOfLabel_(MARKET_LABELS, marketName),
         payoutDay: dayMatch ? Number(dayMatch[1]) : '', frequency: frequency,
         customFrequencyLabel: customFrequencyLabel, investedAmount: get('投資額 (万円)'),
         estimatedYield: get('想定利回り'),
@@ -1502,52 +1921,176 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
         payoutMonths: get('支払月'), manualMonthlyDividend: get('手入力月額 (万円)'),
         note: get('備考'),
         linkedAssetId: normCellText_(get('同期用連携ID')) || (previous && previous.linkedAssetId) || '',
+        amountIsManual: divAmountIsManual,
+        estimatedYieldIsManual: previous && number_(get('想定利回り')) !== number_(previous.estimatedYield)
+          ? true : !!(previous && previous.estimatedYieldIsManual),
       });
+      // 計算列（税引後実質・月平均手取り・年額手取り）を書き換えたら連動させる。
+      // 入力列（投資額・利回り・税率・手入力月額）を同時に変えた場合は入力列を優先する。
+      const inputsUnchanged = previous
+        && number_(stock.investedAmount) === number_(previous.investedAmount)
+        && number_(stock.estimatedYield) === number_(previous.estimatedYield)
+        && number_(stock.usTaxRate) === number_(previous.usTaxRate)
+        && number_(stock.jpTaxRate) === number_(previous.jpTaxRate)
+        && number_(stock.manualMonthlyDividend) === number_(previous.manualMonthlyDividend);
+      if (inputsUnchanged) {
+        const net = dividendNet_(stock);
+        const monthlyCell = get('月平均手取り');
+        const annualCell = get('年額手取り');
+        const netYieldCell = get('税引後実質');
+        if (monthlyCell !== '' && monthlyCell !== null && monthlyCell !== undefined
+          && Math.abs(number_(monthlyCell) - net.monthlyNet) > 0.05) {
+          stock.manualMonthlyDividend = number_(monthlyCell);
+        } else if (annualCell !== '' && annualCell !== null && annualCell !== undefined
+          && Math.abs(number_(annualCell) - net.annualNet) > 0.05) {
+          stock.manualMonthlyDividend = Math.round(number_(annualCell) / 12 * 10000) / 10000;
+        } else if (netYieldCell !== '' && netYieldCell !== null && netYieldCell !== undefined
+          && Math.abs(number_(netYieldCell) - net.netYield) > 0.005) {
+          const taxFactor = stock.market === 'US'
+            ? (1 - (stock.usTaxRate || 10) / 100) * (1 - (stock.jpTaxRate || 20) / 100)
+            : (1 - (stock.jpTaxRate || 20) / 100);
+          if (taxFactor > 0) {
+            stock.estimatedYield = Math.round(number_(netYieldCell) / taxFactor * 100) / 100;
+            stock.estimatedYieldIsManual = true;
+            delete stock.manualMonthlyDividend;
+          }
+        }
+      }
+      return stock;
     });
   }
+  // 資産⇔配当の対応行: 配当側だけが変わった項目は資産側へ、資産側だけが
+  // 変わった項目は配当側へ反映する（片側の編集を相手側の古い値で戻さない）。
+  result.assets.forEach(function (asset) {
+    if (asset.category !== 'dividend_stocks') return;
+    const stock = result.dividendStocks.filter(function (candidate) {
+      return (asset.linkedDividendId && candidate.id === asset.linkedDividendId)
+        || (candidate.linkedAssetId && candidate.linkedAssetId === asset.id);
+    })[0] || result.dividendStocks.filter(function (candidate) {
+      return sameHolding_(asset, candidate);
+    })[0];
+    if (!stock) return;
+    const prevAsset = previousAssetsAll.filter(function (candidate) { return candidate.id === asset.id; })[0];
+    const prevStock = previousStocksAll.filter(function (candidate) { return candidate.id === stock.id; })[0];
+    if (!prevAsset || !prevStock) return;
+    const fields = [
+      ['amount', 'investedAmount'], ['shares', 'shares'], ['averageCost', 'averageCost'],
+      ['currentPrice', 'currentPrice'], ['estimatedYield', 'estimatedYield'],
+      ['payoutDay', 'payoutDay'], ['name', 'name'], ['ticker', 'ticker'], ['note', 'note'],
+    ];
+    fields.forEach(function (pair) {
+      const assetChanged = JSON.stringify(asset[pair[0]] === undefined ? null : asset[pair[0]])
+        !== JSON.stringify(prevAsset[pair[0]] === undefined ? null : prevAsset[pair[0]]);
+      const stockChanged = JSON.stringify(stock[pair[1]] === undefined ? null : stock[pair[1]])
+        !== JSON.stringify(prevStock[pair[1]] === undefined ? null : prevStock[pair[1]]);
+      if (stockChanged && !assetChanged) asset[pair[0]] = stock[pair[1]];
+      else if (assetChanged && !stockChanged) stock[pair[1]] = asset[pair[0]];
+    });
+    if (stock.amountIsManual && !prevStock.amountIsManual) asset.amountIsManual = true;
+    if (asset.amountIsManual && !prevAsset.amountIsManual) stock.amountIsManual = true;
+    if (!stock.amountIsManual && prevStock.amountIsManual
+      && asset.amountIsManual === prevAsset.amountIsManual) asset.amountIsManual = false;
+    if (!asset.amountIsManual && prevAsset.amountIsManual
+      && stock.amountIsManual === prevStock.amountIsManual) stock.amountIsManual = false;
+  });
   const cashflowSheet = spreadsheet.getSheetByName(CASHFLOW_SHEET_NAME);
   const cashflowGrid = cashflowSheet ? sheetGrid_(cashflowSheet) : [];
   const cashflowSections = locateLedgerSections_(cashflowGrid);
-  if (cashflowSections.monthly) readMonthlyMatrix_(cashflowGrid, cashflowSections, result);
-  else readMonthlyMatrix_(grid, sections, result); // 旧位置（finance_simulation内）互換
+  if (cashflowSections.monthly) readMonthlyMatrix_(cashflowGrid, cashflowSections, result, baseState);
+  else readMonthlyMatrix_(grid, sections, result, baseState); // 旧位置（finance_simulation内）互換
   // 配当実績は家計CFタブ末尾が正位置。旧位置（finance_simulation内）も
   // 読み取り互換として先に読み、新位置の値で上書きマージする。
   const mergeActualsSection_ = function (sectionData) {
     if (!sectionData.rows.length || !sectionData.monthCols.length) return;
-    // マージ方式: シートに表示されていない系列・月は既存stateを保持する。
-    // 空セルも削除として扱わない（描画漏れ・部分読みで実績が消えるため）。
+    const previousActuals = (baseState && baseState.dividendActuals) || {};
+    const previousManual = (baseState && baseState.manualCellOverrides) || {};
+    // 系列・月が表示されていない分は既存stateを保持する。表示されている
+    // セルを空にしたら削除として反映する（全セル空の未描画シートでは消さない）。
+    const sectionHasValues = sectionData.rows.some(function (row) {
+      return sectionData.monthCols.some(function (entry) { return isSaneMonthValue_(row[entry.col]); });
+    });
     const nextActuals = {};
     Object.keys(result.dividendActuals || {}).forEach(function (stockId) {
       nextActuals[stockId] = Object.assign({}, result.dividendActuals[stockId]);
     });
+    if (!result.customLabels) result.customLabels = {};
+    let totalRow = null;
     sectionData.rows.forEach(function (row) {
       const label = normCellText_(sectionData.get(row, '銘柄'));
-      if (label === '月次合計') return;
-      // 同期用ID優先、無ければ銘柄名（ティッカー 銘柄名／銘柄名／ティッカー）で照合する。
       let stockId = normCellText_(sectionData.get(row, '同期用ID'));
-      if (stockId === 'row_dividend_actual_total') return;
+      if (stockId === 'row_dividend_actual_total' || label === '月次合計') { totalRow = row; return; }
       if (!stockId) {
         const broker = DIVIDEND_ACTUAL_BROKERS.filter(function (candidate) {
-          return label === candidate.label;
+          return label === candidate.label
+            || label === labelFor_(result, candidate.id, candidate.label);
         })[0];
         if (broker) stockId = broker.id;
       }
+      let stock = null;
       if (!stockId) {
-        const stock = result.dividendStocks.filter(function (candidate) {
+        stock = result.dividendStocks.filter(function (candidate) {
           return label === ((candidate.ticker || '') + ' ' + (candidate.name || '')).trim()
             || label === candidate.name || label === candidate.ticker;
         })[0];
         stockId = stock ? stock.id : '';
+      } else {
+        stock = result.dividendStocks.filter(function (candidate) { return candidate.id === stockId; })[0] || null;
       }
       if (!stockId) return;
+      // 銘柄ラベルの書き換えを反映する（証券会社別はカスタムラベル、銘柄別は銘柄名）。
+      const brokerDef = DIVIDEND_ACTUAL_BROKERS.filter(function (candidate) {
+        return candidate.id === stockId;
+      })[0];
+      if (brokerDef && label && label !== labelFor_(baseState || result, brokerDef.id, brokerDef.label)) {
+        result.customLabels[brokerDef.id] = label;
+      } else if (stock && label) {
+        const expectedLabel = ((stock.ticker || '') + ' ' + (stock.name || '')).trim();
+        if (label !== expectedLabel) {
+          stock.name = stock.ticker && label.indexOf(stock.ticker + ' ') === 0
+            ? label.slice(stock.ticker.length + 1) : label;
+        }
+      }
       const byMonth = Object.assign({}, nextActuals[stockId] || {});
       sectionData.monthCols.forEach(function (entry) {
         const value = row[entry.col];
         if (isSaneMonthValue_(value)) byMonth[entry.key] = number_(value);
+        else if (sectionHasValues && (value === '' || value === null || value === undefined)
+          && previousActuals[stockId] && previousActuals[stockId][entry.key] !== undefined) {
+          delete byMonth[entry.key];
+        }
       });
-      if (Object.keys(byMonth).length) nextActuals[stockId] = byMonth;
+      nextActuals[stockId] = byMonth;
     });
     result.dividendActuals = nextActuals;
+    // 月次合計（計算行）の手入力は保持し、空・計算値に戻したら消す。
+    if (totalRow) {
+      if (!result.manualCellOverrides) result.manualCellOverrides = {};
+      const nextManual = Object.assign({}, result.manualCellOverrides.row_dividend_actual_total || {});
+      sectionData.monthCols.forEach(function (entry) {
+        const value = totalRow[entry.col];
+        const prevManual = previousManual.row_dividend_actual_total
+          ? previousManual.row_dividend_actual_total[entry.key] : undefined;
+        const prevComputed = Object.keys(previousActuals).reduce(function (sum, stockId) {
+          return sum + number_(previousActuals[stockId] && previousActuals[stockId][entry.key]);
+        }, 0);
+        const prevDisplayed = prevManual !== undefined ? prevManual
+          : Math.round(prevComputed * 10000) / 10000;
+        if (value === '' || value === null || value === undefined) {
+          if (sectionHasValues) delete nextManual[entry.key];
+          return;
+        }
+        if (!isSaneMonthValue_(value)) return;
+        const num = number_(value);
+        if (num === number_(prevDisplayed)) return;
+        const computed = Object.keys(nextActuals).reduce(function (sum, stockId) {
+          return sum + number_(nextActuals[stockId] && nextActuals[stockId][entry.key]);
+        }, 0);
+        if (num === Math.round(computed * 10000) / 10000) delete nextManual[entry.key];
+        else nextManual[entry.key] = num;
+      });
+      if (Object.keys(nextManual).length) result.manualCellOverrides.row_dividend_actual_total = nextManual;
+      else delete result.manualCellOverrides.row_dividend_actual_total;
+    }
   };
   let legacyActuals = readLedgerSection_(grid, sections, 'actuals', L.actuals, ['銘柄', '同期用ID']);
   if (!legacyActuals.rows.length && !sections.actuals) {
@@ -1562,24 +2105,40 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
     snapshotSection = readLedgerSection_(grid, {}, 'snapshots',
       { headerRow: 517, firstRow: 518, lastRow: 617, headers: L.snapshots.headers });
   }
+  // 月末固定値もシートの表示を正とする（編集・行削除を反映する）。
+  // セクションに有効な行がある場合だけ置き換える（未描画シートで消さない）。
+  const sheetSnapshots = {};
   snapshotSection.rows.forEach(function (row) {
     const get = function (header) { return snapshotSection.get(row, header); };
     const parsed = parseMonthHeader_(get('月'));
     const monthKey = parsed && parsed.key ? parsed.key : normCellText_(get('月'));
-    if (!/^\d{4}-\d{2}$/.test(monthKey) || result.monthlySnapshots[monthKey]) return;
-    let totals = {};
-    try { totals = JSON.parse(get('同期用区分別JSON') || '{}'); } catch (_) {}
-    if (!Object.keys(totals).length) {
-      totals = { core_stocks: number_(get('コア株式')), dividend_stocks: number_(get('高配当')),
-        cash: number_(get('現金')), illiquid_other: number_(get('その他')) };
+    if (!/^\d{4}-\d{2}$/.test(monthKey)) return;
+    const previousSnap = result.monthlySnapshots[monthKey] || {};
+    const prevTotals = previousSnap.categoryTotals || {};
+    // 区分別セルを書き換えたらその値を、JSONを書き換えたらJSONを優先する。
+    let totals = {
+      core_stocks: number_(get('コア株式')), dividend_stocks: number_(get('高配当')),
+      cash: number_(get('現金')), illiquid_other: number_(get('その他')),
+    };
+    Object.keys(prevTotals).forEach(function (category) {
+      if (totals[category] === undefined) totals[category] = prevTotals[category];
+    });
+    let jsonTotals = null;
+    try { jsonTotals = JSON.parse(get('同期用区分別JSON') || 'null'); } catch (_) {}
+    const cellsChanged = ['core_stocks', 'dividend_stocks', 'cash', 'illiquid_other']
+      .some(function (category) { return number_(totals[category]) !== number_(prevTotals[category]); });
+    if (jsonTotals && Object.keys(jsonTotals).length && !cellsChanged
+      && JSON.stringify(jsonTotals) !== JSON.stringify(prevTotals)) {
+      totals = jsonTotals;
     }
-    result.monthlySnapshots[monthKey] = {
-      monthKey: monthKey, frozenAt: String(get('固定日時') || ''),
+    sheetSnapshots[monthKey] = {
+      monthKey: monthKey, frozenAt: String(get('固定日時') || previousSnap.frozenAt || ''),
       categoryTotals: totals, netWorth: number_(get('純資産')),
       dividendActualTotal: number_(get('配当実績')), incomeTotal: optionalNumber_(get('収入合計')),
       expenseTotal: optionalNumber_(get('支出合計')),
     };
   });
+  if (Object.keys(sheetSnapshots).length) result.monthlySnapshots = sheetSnapshots;
   return normalizeState_(result);
 }
 
@@ -1676,6 +2235,12 @@ function reconcileState_(state, preference) {
       return;
     }
     const stock = remainingStocks.splice(stockIndex, 1)[0];
+    // 手入力した現在評価額／投資額は、preferenceより優先して両側へ反映する。
+    if (stock.amountIsManual && !asset.amountIsManual) {
+      asset = Object.assign({}, asset, { amount: number_(stock.investedAmount), amountIsManual: true });
+    } else if (asset.amountIsManual && !stock.amountIsManual) {
+      stock.amountIsManual = true;
+    }
     if (preference === 'dividend') {
       const mergedStock = normalizeDividend_(Object.assign({}, stock, { linkedAssetId: asset.id }));
       mergedAssets[asset.id] = assetFromDividend_(asset, mergedStock);
@@ -1745,7 +2310,9 @@ function dividendFromAsset_(asset, existing) {
     ticker: source.ticker || source.name,
     name: source.name,
     market: existing && existing.market || 'OTHER',
-    investedAmount: source.amount,
+    investedAmount: existing && existing.amountIsManual && !source.amountIsManual
+      ? number_(existing.investedAmount) : source.amount,
+    amountIsManual: !!(source.amountIsManual || (existing && existing.amountIsManual)),
     shares: source.shares,
     averageCost: source.averageCost,
     currentPrice: source.currentPrice,
@@ -1767,7 +2334,9 @@ function assetFromDividend_(existing, stock) {
     category: 'dividend_stocks',
     ticker: source.ticker,
     name: source.name,
-    amount: source.investedAmount,
+    amount: existing && existing.amountIsManual && !source.amountIsManual
+      ? number_(existing.amount) : source.investedAmount,
+    amountIsManual: !!(source.amountIsManual || (existing && existing.amountIsManual)),
     shares: source.shares,
     averageCost: source.averageCost,
     currentPrice: source.currentPrice,
@@ -1878,6 +2447,11 @@ function synchronizeCurrentPlan_(state) {
     normalized.monthlyOverrides[rowId] = Object.assign({}, normalized.monthlyOverrides[rowId] || {}, {});
     normalized.timelineColumns.forEach(function (column, index) {
       if (isPastColumn(column)) return;
+      const manualProg = column && column.id ? manualCellValue_(normalized, rowId, column.id) : undefined;
+      if (manualProg !== undefined) {
+        normalized.monthlyOverrides[rowId][column.id] = manualProg;
+        return;
+      }
       if (column && column.id && rowId !== 'prog_cash_pool') normalized.monthlyOverrides[rowId][column.id] = totals[rowId];
       if (column && column.id && rowId === 'prog_cash_pool') {
         if (index > (currentIndex >= 0 ? currentIndex : 0)) {
@@ -1913,11 +2487,16 @@ function monthlySurplusForColumn_(state, column) {
     return sum + number_(item.amount);
   }, 0);
   const expense = state.expenses.reduce(function (sum, item) {
-    if (String(item.name || '').replace(/[\s　]/g, '').indexOf('家賃') >= 0) return sum + number_(item.amount);
     const override = columnId && state.monthlyOverrides[item.id] && state.monthlyOverrides[item.id][columnId];
     return sum + (override !== undefined ? number_(override) : number_(item.amount));
   }, 0);
-  return Math.round((income - expense) * 10) / 10;
+  const manualSurplus = columnId ? manualCellValue_(state, 'row_surplus', columnId) : undefined;
+  if (manualSurplus !== undefined) return manualSurplus;
+  const manualIncome = columnId ? manualCellValue_(state, 'row_income_total', columnId) : undefined;
+  const manualExpense = columnId ? manualCellValue_(state, 'row_expense_total', columnId) : undefined;
+  const incomeTotal = manualIncome !== undefined ? manualIncome : income;
+  const expenseTotal = manualExpense !== undefined ? -manualExpense : expense;
+  return Math.round((incomeTotal - expenseTotal) * 10) / 10;
 }
 
 function totalDividendForMonth_(assets, stocks, month) {
@@ -2016,6 +2595,9 @@ function normalizeState_(state) {
       columnWidths: state.assetTableLayout.columnWidths && typeof state.assetTableLayout.columnWidths === 'object' ? state.assetTableLayout.columnWidths : {},
     } : { columnOrder: [], columnWidths: {} },
     dividendActuals: sanitizeDividendActuals_(state.dividendActuals),
+    // 計算行（合計・小計・余剰・資産推移・配当実績月次合計）を手入力した値。
+    // 計算値より優先して表示し、消したら計算値に戻る。
+    manualCellOverrides: sanitizeDividendActuals_(state.manualCellOverrides),
     monthlySnapshots: state.monthlySnapshots && typeof state.monthlySnapshots === 'object'
       ? JSON.parse(JSON.stringify(state.monthlySnapshots)) : {},
     customStyles: state.customStyles && typeof state.customStyles === 'object' ? {
@@ -2030,7 +2612,9 @@ function assetFromRow_(row) {
   return {
     id: row.id || Utilities.getUuid(), linkedDividendId: row.linkedDividendId || undefined, category: row.category || 'cash', name: row.name || '資産', ticker: normalizeTicker_(row.ticker),
     amount: number_(row.amount), shares: optionalNumber_(row.shares), averageCost: optionalNumber_(row.averageCost), currentPrice: optionalNumber_(row.currentPrice),
-    estimatedYield: optionalNumber_(row.estimatedYield), payoutMonths: String(row.payoutMonths || '').split(',').map(Number).filter(function (month) { return month >= 1 && month <= 12; }), payoutDay: optionalNumber_(row.payoutDay), institution: row.institution || '', note: row.note || '',
+    estimatedYield: optionalNumber_(row.estimatedYield), estimatedYieldIsManual: !!row.estimatedYieldIsManual,
+    amountIsManual: !!row.amountIsManual,
+    payoutMonths: String(row.payoutMonths || '').split(',').map(Number).filter(function (month) { return month >= 1 && month <= 12; }), payoutDay: optionalNumber_(row.payoutDay), institution: row.institution || '', note: row.note || '',
   };
 }
 
@@ -2038,7 +2622,9 @@ function dividendFromRow_(row) {
   return {
     id: row.id || Utilities.getUuid(), linkedAssetId: row.linkedAssetId || undefined, ticker: normalizeTicker_(row.ticker) || 'ETF', name: row.name || '銘柄', market: row.market || 'OTHER',
     investedAmount: number_(row.investedAmount), shares: optionalNumber_(row.shares), averageCost: optionalNumber_(row.averageCost), currentPrice: optionalNumber_(row.currentPrice),
-    estimatedYield: number_(row.estimatedYield), usTaxRate: number_(row.usTaxRate), jpTaxRate: number_(row.jpTaxRate),
+    estimatedYield: number_(row.estimatedYield), estimatedYieldIsManual: !!row.estimatedYieldIsManual,
+    amountIsManual: !!row.amountIsManual,
+    usTaxRate: number_(row.usTaxRate), jpTaxRate: number_(row.jpTaxRate),
     frequency: row.frequency || 'monthly', customFrequencyLabel: row.customFrequencyLabel || undefined,
     payoutMonths: String(row.payoutMonths || '').split(',').map(Number).filter(function (month) { return month >= 1 && month <= 12; }),
     payoutDay: optionalNumber_(row.payoutDay), manualMonthlyDividend: optionalNumber_(row.manualMonthlyDividend),

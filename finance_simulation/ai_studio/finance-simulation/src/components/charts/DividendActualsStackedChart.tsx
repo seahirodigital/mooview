@@ -17,12 +17,20 @@ export interface DividendActualSeries {
 }
 
 export const roundActual4 = (value: number) => Math.round(value * 10000) / 10000;
-// 万円を小数4桁まで保持し、末尾の0は落として表示する（例: 7.1896、27）。
-export const formatActual = (value: number) => String(roundActual4(value));
+// 画面表示は万円を小数第2位まで（末尾の0は落とす。例: 119.6、7.19）。
+// 入力値・内部計算・スプシの値は小数4桁のまま保持する。
+export const formatActual = (value: number) => String(Math.round(value * 100) / 100);
+// CSV出力など、保持している小数4桁をそのまま出す場合用。
+export const formatActual4 = (value: number) => String(roundActual4(value));
 
 // 配当実績の系列: 証券会社別（過去実績）＋銘柄別（今後の入力）。
-export const buildDividendActualSeries = (dividendStocks: DividendStock[]): DividendActualSeries[] => [
-  ...DIVIDEND_ACTUAL_BROKERS.map((broker) => ({ id: broker.id, label: broker.label, group: 'broker' as const })),
+export const buildDividendActualSeries = (
+  dividendStocks: DividendStock[],
+  customLabels?: Record<string, string>,
+): DividendActualSeries[] => [
+  ...DIVIDEND_ACTUAL_BROKERS.map((broker) => ({
+    id: broker.id, label: customLabels?.[broker.id] || broker.label, group: 'broker' as const,
+  })),
   ...dividendStocks.map((stock) => ({ id: stock.id, label: `${stock.ticker} ${stock.name}`, group: 'stock' as const })),
 ];
 

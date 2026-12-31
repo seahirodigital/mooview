@@ -227,6 +227,8 @@ interface AppContextType {
   dividendActuals: DividendActuals;
   updateDividendActual: (stockId: string, monthKey: string, amount: number | null) => void;
   monthlySnapshots: MonthlySnapshots;
+  // 計算行（合計・小計・余剰・資産推移・配当実績月次合計）の手入力値
+  manualCellOverrides: Record<string, Record<string, number>>;
 
   // Custom styling (right-click color & font changes for cell/row/col)
   customStyles: CustomStylesState;
@@ -325,7 +327,14 @@ function reconcileLinkedPortfolio(
   const mergePair = (asset: AssetItem, stock: DividendStock): { asset: AssetItem; stock: DividendStock } => {
     const ticker = normalizeTicker(assetWins ? asset.ticker : stock.ticker) || normalizeTicker(stock.ticker) || normalizeTicker(asset.ticker);
     const name = assetWins ? (asset.name || stock.name) : (stock.name || asset.name);
-    const amount = assetWins ? asset.amount : stock.investedAmount;
+    // 手入力した現在評価額／投資額は、株価×保有枚数の再計算や相手側の
+    // 古い値で上書きしない。手入力した側の金額を正とする。
+    const amountIsManual = Boolean(asset.amountIsManual || stock.amountIsManual);
+    const amount = asset.amountIsManual && !stock.amountIsManual
+      ? asset.amount
+      : stock.amountIsManual && !asset.amountIsManual
+        ? stock.investedAmount
+        : assetWins ? asset.amount : stock.investedAmount;
     const shares = assetWins ? (asset.shares ?? stock.shares) : (stock.shares ?? asset.shares);
     const averageCost = assetWins ? (asset.averageCost ?? stock.averageCost) : (stock.averageCost ?? asset.averageCost);
     const currentPrice = assetWins ? (asset.currentPrice ?? stock.currentPrice) : (stock.currentPrice ?? asset.currentPrice);
@@ -342,8 +351,8 @@ function reconcileLinkedPortfolio(
     const payoutMonths = assetWins ? (asset.payoutMonths ?? stock.payoutMonths) : (stock.payoutMonths ?? asset.payoutMonths);
     const note = assetWins ? (asset.note ?? stock.note) : (stock.note ?? asset.note);
     return {
-      asset: { ...asset, linkedDividendId: stock.id, category: 'dividend_stocks', name, ticker, amount, shares, averageCost, currentPrice, estimatedYield, estimatedYieldIsManual, payoutDay, payoutMonths, note },
-      stock: { ...stock, linkedAssetId: asset.id, ticker, name, investedAmount: amount, shares, averageCost, currentPrice, estimatedYield: estimatedYield ?? 0, estimatedYieldIsManual, payoutDay, payoutMonths, note },
+      asset: { ...asset, linkedDividendId: stock.id, category: 'dividend_stocks', name, ticker, amount, amountIsManual, shares, averageCost, currentPrice, estimatedYield, estimatedYieldIsManual, payoutDay, payoutMonths, note },
+      stock: { ...stock, linkedAssetId: asset.id, ticker, name, investedAmount: amount, amountIsManual, shares, averageCost, currentPrice, estimatedYield: estimatedYield ?? 0, estimatedYieldIsManual, payoutDay, payoutMonths, note },
     };
   };
 
@@ -354,6 +363,7 @@ function reconcileLinkedPortfolio(
     name: asset.name,
     market: 'OTHER',
     investedAmount: asset.amount,
+    amountIsManual: asset.amountIsManual,
     shares: asset.shares,
     averageCost: asset.averageCost,
     currentPrice: asset.currentPrice,
@@ -375,6 +385,7 @@ function reconcileLinkedPortfolio(
     name: stock.name,
     ticker: normalizeTicker(stock.ticker),
     amount: stock.investedAmount,
+    amountIsManual: stock.amountIsManual,
     shares: stock.shares,
     averageCost: stock.averageCost,
     currentPrice: stock.currentPrice,
@@ -971,6 +982,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (updates.estimatedYield !== undefined) {
       finalUpdates.estimatedYieldIsManual = true;
     }
+    if (finalUpdates.amountIsManual === undefined) {
+      if (updates.investedAmount !== undefined && updates.currentPrice === undefined) {
+        finalUpdates.amountIsManual = true;
+      } else if (updates.shares !== undefined || updates.currentPrice !== undefined) {
+        finalUpdates.amountIsManual = false;
+      }
+    }
     if (updates.ticker) {
       const lookup = lookupYahooFinanceTicker(updates.ticker);
       if (lookup) {
@@ -1021,6 +1039,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 name: updatedItem.name,
                 ticker: updatedItem.ticker,
                 amount: nextAmount,
+                amountIsManual: updatedItem.amountIsManual,
                 shares: updatedItem.shares !== undefined ? updatedItem.shares : asset.shares,
                 averageCost: updatedItem.averageCost !== undefined ? updatedItem.averageCost : asset.averageCost,
                 currentPrice: updatedItem.currentPrice !== undefined ? updatedItem.currentPrice : asset.currentPrice,
@@ -1130,6 +1149,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (updates.estimatedYield !== undefined) {
       finalUpdates.estimatedYieldIsManual = true;
     }
+    if (finalUpdates.amountIsManual === undefined) {
+      if (updates.amount !== undefined && updates.currentPrice === undefined) {
+        // 現在評価額の手入力。以後の株価自動更新で上書きしない。
+        finalUpdates.amountIsManual = true;
+      } else if (updates.shares !== undefined || updates.currentPrice !== undefined) {
+        // 保有枚数・現在値の編集は従来どおり再計算に戻す。
+        finalUpdates.amountIsManual = false;
+      }
+    }
     if (updates.ticker) {
       const lookup = lookupYahooFinanceTicker(updates.ticker);
       if (lookup && !finalUpdates.name) {
@@ -1169,6 +1197,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 ...copy[index],
                 linkedAssetId: updatedAsset.id,
                 investedAmount: updatedAsset.amount,
+                amountIsManual: updatedAsset.amountIsManual,
                 ticker: updatedAsset.ticker || copy[index].ticker,
                 name: updatedAsset.name,
                 ...(isJapaneseMutualFundCode(updatedAsset.ticker)
@@ -1412,6 +1441,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return saved ? JSON.parse(saved) : {};
     } catch { return {}; }
   });
+  const [manualCellOverrides, setManualCellOverrides] = useState<Record<string, Record<string, number>>>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY + '_manual_cell_overrides');
+      return saved ? JSON.parse(saved) : {};
+    } catch { return {}; }
+  });
 
   const updateDividendActual = (stockId: string, monthKey: string, amount: number | null) => {
     setDividendActuals((previous) => {
@@ -1436,8 +1471,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       localStorage.setItem(STORAGE_KEY + '_dividend_actuals', JSON.stringify(dividendActuals));
       localStorage.setItem(STORAGE_KEY + '_monthly_snapshots', JSON.stringify(monthlySnapshots));
+      localStorage.setItem(STORAGE_KEY + '_manual_cell_overrides', JSON.stringify(manualCellOverrides));
     } catch {}
-  }, [dividendActuals, monthlySnapshots]);
+  }, [dividendActuals, monthlySnapshots, manualCellOverrides]);
 
   // 保有資産は現在月以降だけへ連動する。過去月は月末に保存された元帳値を保持する。
   useEffect(() => {
@@ -1485,6 +1521,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         timelineColumns.forEach((column) => {
           // 締め済み月は月末スナップショットであり、現在の資産編集では更新しない。
           if (isPastTimelineColumn(column)) return;
+          // 計算行を手入力した月は自動再計算で上書きしない。
+          const manualValue = manualCellOverrides[rowId]?.[column.id];
+          if (manualValue !== undefined) {
+            if (row[column.id] !== manualValue) { row[column.id] = manualValue; changed = true; }
+            return;
+          }
           let amount = baseAmount;
           if (rowId === 'prog_cash_pool' && hasRentAccount && rentInCash) amount -= rentCumulativeByCol[column.id] || 0;
           if (rowId.startsWith('prog_category_')) {
@@ -1508,7 +1550,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       return changed ? next : previous;
     });
-  }, [assets, cashTotal, coreStocksTotal, customAssetCategories, dividendStocksTotal, expenses, illiquidTotal, timelineColumns, totalInvestedDividends]);
+  }, [assets, cashTotal, coreStocksTotal, customAssetCategories, dividendStocksTotal, expenses, illiquidTotal, timelineColumns, totalInvestedDividends, manualCellOverrides]);
 
   // 過去月は月末固定値として保存し、以後の同期・現在値変化で書き換えない。
   // 固定が無い過去月は、既存の月次表の値から一度だけ固定を作る。
@@ -1875,6 +1917,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       customStyles,
       dividendActuals,
       monthlySnapshots,
+      manualCellOverrides,
     };
   };
 
@@ -1940,6 +1983,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ...previous,
       }));
     }
+    if (data.manualCellOverrides && typeof data.manualCellOverrides === 'object') {
+      setManualCellOverrides(data.manualCellOverrides);
+    }
     if (data.customStyles) setCustomStyles({
       cells: data.customStyles.cells || {},
       rows: data.customStyles.rows || {},
@@ -1950,7 +1996,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // 通信中にも画面で編集されたかを判定するため、常に最新の元帳スナップショットを保持する。
   useEffect(() => {
     latestFinanceStateSnapshotRef.current = JSON.stringify(buildFinanceSheetState());
-  }, [assets, assetTableLayout, categoryOrder, customAssetCategories, customDividendFrequencies, customLabels, customStyles, dividendStocks, expenses, incomes, monthlyOverrides, sicknessSchedule, simulationConfig, timelineColumns, dividendActuals, monthlySnapshots]);
+  }, [assets, assetTableLayout, categoryOrder, customAssetCategories, customDividendFrequencies, customLabels, customStyles, dividendStocks, expenses, incomes, monthlyOverrides, sicknessSchedule, simulationConfig, timelineColumns, dividendActuals, monthlySnapshots, manualCellOverrides]);
 
   const syncPushGoogleSheets = async (accessToken: string) => {
     const state = buildFinanceSheetState();
@@ -2086,7 +2132,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }, 1200);
     return () => window.clearTimeout(timer);
-  }, [assets, assetTableLayout, categoryOrder, customAssetCategories, customDividendFrequencies, customLabels, customStyles, dividendStocks, expenses, incomes, monthlyOverrides, sheetsConfig.spreadsheetId, sicknessSchedule, simulationConfig, timelineColumns, dividendActuals, monthlySnapshots]);
+  }, [assets, assetTableLayout, categoryOrder, customAssetCategories, customDividendFrequencies, customLabels, customStyles, dividendStocks, expenses, incomes, monthlyOverrides, sheetsConfig.spreadsheetId, sicknessSchedule, simulationConfig, timelineColumns, dividendActuals, monthlySnapshots, manualCellOverrides]);
 
   // Reset to initial spreadsheet defaults
   const resetToDefaults = () => {
@@ -2196,6 +2242,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         dividendActuals,
         updateDividendActual,
         monthlySnapshots,
+        manualCellOverrides,
         updateMonthlyCell,
         getMonthlyDividendForCol,
         timelineColumns,

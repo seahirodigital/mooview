@@ -1,5 +1,5 @@
-import { handleMoomooRequest } from '../../server/moomooHandler.js';
+import { handleYahooMarket } from '../../server/yahooMarket.js';
 
 export default async function handler(request: any, response: any) {
-  return handleMoomooRequest('status', request, response);
+  return handleYahooMarket('status', request, response);
 }

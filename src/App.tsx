@@ -172,7 +172,7 @@ const DISCORD_AUTOMATION_SETTINGS_ENDPOINT = '/api/discord-automation/settings';
 const DISCORD_AUTOMATION_RUNS_ENDPOINT = '/api/discord-automation/runs';
 const SHARED_WORKSPACE_SETTINGS_ENDPOINT = '/api/workspace-settings';
 const DEFAULT_OCI_SHARED_WORKSPACE_URL = 'https://mooview-oci.taild87712.ts.net';
-const SHARED_WORKSPACE_SAVE_DELAY_MS = 800;
+const SHARED_WORKSPACE_SAVE_DELAY_MS = 5000;
 const SHARED_BROWSER_SETTING_KEYS = [
   'mooview_active_view',
   'mooview_header_ticker_symbols_v1',
@@ -10551,7 +10551,7 @@ export default function App() {
             <div className="flex items-center justify-between text-[11px] font-mono">
               <span className="flex items-center space-x-1.5 text-gray-400">
                 <Database className="w-3.5 h-3.5 text-[#009b87]" />
-                <span>Moomoo OpenAPI:</span>
+                <span>Yahoo Finance:</span>
               </span>
               <span className="text-gray-200 font-bold">
                 {moomooStatus === 'connected' ? '接続中' : moomooStatus === 'error' ? '接続エラー' : '確認中'}
@@ -10568,7 +10568,7 @@ export default function App() {
             <div className="flex items-center justify-between">
               <span className="font-bold text-gray-200 text-xs tracking-wider uppercase flex items-center space-x-1.5">
                 <Database className="w-4 h-4 text-orange-400" />
-                <span>moomoo API 接続設定</span>
+                <span>相場データ接続設定</span>
               </span>
               <span className={`inline-flex px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase tracking-wide ${
                 moomooStatus === 'connected' ? 'bg-emerald-950/80 text-emerald-300 border border-emerald-900' :
@@ -10584,10 +10584,10 @@ export default function App() {
             </div>
 
             <div className="flex items-center justify-between bg-[#080808] p-2 rounded border border-[#202020]">
-              <span className="text-[11px] text-gray-300 font-medium">Moomoo実データを使用</span>
+              <span className="text-[11px] text-gray-300 font-medium">Yahoo Financeの相場データを使用</span>
               <button
                 type="button"
-                aria-label="Moomoo実データの使用を切り替える"
+                aria-label="相場データの使用を切り替える"
                 onClick={handleMoomooModeToggle}
                 className={`w-10 h-6 rounded-full p-0.5 transition-colors duration-200 cursor-pointer ${moomooRealTimeActive ? 'bg-emerald-500' : 'bg-gray-700'}`}
               >
@@ -10602,7 +10602,7 @@ export default function App() {
                   onClick={() => checkMoomooStatus()}
                   className="bg-emerald-600 hover:bg-emerald-500 text-white rounded px-3 py-1.5 font-bold text-xs transition cursor-pointer"
                 >
-                  OpenD接続を確認
+                  相場データの接続を確認
                 </button>
                 {moomooStatus === 'error' && moomooError && (
                   <div className="bg-red-950/40 border border-red-900/60 p-2.5 rounded text-[10px] text-red-300 leading-normal font-mono">
@@ -12042,7 +12042,7 @@ export default function App() {
             <span>WebSocket Quotations Client: Online</span>
           </span>
           <span className="text-gray-800">|</span>
-          <span>データソース: moomoo OpenAPI quotes gateway stream</span>
+          <span>データソース: Yahoo Finance</span>
         </div>
         <div className="flex items-center space-x-4">
           <span className="uppercase text-gray-400 font-bold bg-[#1a1a1a] px-2 py-0.5 rounded">AUTO-SAVE: ENABLED</span>

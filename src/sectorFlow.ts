@@ -1,5 +1,5 @@
 import type { Candle } from './types';
-import { combineExpressionCandles } from './symbolExpression';
+import { combineExpressionCandles } from './symbolExpression.js';
 
 export type Market = 'US' | 'JP';
 export type NewsKind = '企業' | 'マクロ' | '企業IR';

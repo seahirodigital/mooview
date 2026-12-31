@@ -1,4 +1,5 @@
 .vercel
+.env*
 .venv
 node_modules
 dist

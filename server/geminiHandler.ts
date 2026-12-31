@@ -4,7 +4,7 @@ import {
   DEFAULT_GEMINI_CHART_MODEL,
   isGeminiChartModelId,
   normalizeGeminiChartModelId,
-} from '../geminiModels';
+} from '../geminiModels.js';
 
 const MAX_PROMPT_LENGTH = 30_000;
 const MAX_MEDIA_COUNT = 12;

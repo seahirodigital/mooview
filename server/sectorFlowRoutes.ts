@@ -1,43 +1,38 @@
 import { Router } from 'express';
 import { createHash, randomUUID } from 'node:crypto';
-import fs from 'node:fs/promises';
-import path from 'node:path';
-import { callMoomooGateway } from './moomooClient';
-import { normalizeYahooFinanceSymbol, requestYahooChart } from './yahooFinanceClient';
-import { resolveWorkspaceSettingsDirectory } from './workspaceSettingsStore';
-import { benchmark, initialNews, nvidiaNews, macroNames, marketStart, measureMarket, sectors, shiftDate, type FlowNews, type Market, type Scenario } from '../src/sectorFlow';
+import { get, put } from '@vercel/blob';
+import { normalizeYahooFinanceSymbol, requestYahooChart } from './yahooFinanceClient.js';
+import { benchmark, initialNews, nvidiaNews, macroNames, marketStart, measureMarket, sectors, shiftDate, type FlowNews, type Market, type Scenario } from '../src/sectorFlow.js';
 import type { Candle } from '../src/types';
-import { baseEdges, relationships, type Edge, type Extraction } from '../src/sectorKnowledge';
-import { generateGeminiContent } from './geminiHandler';
+import { baseEdges, relationships, type Edge, type Extraction } from '../src/sectorKnowledge.js';
+import { generateGeminiContent } from './geminiHandler.js';
 
 const router = Router();
 interface Store { news: FlowNews[]; scenarios: Scenario[]; knowledge?:Record<string,Extraction> }
-const storeFile = () => path.join(resolveWorkspaceSettingsDirectory(), 'news-sector-flow.json');
-async function readStore(): Promise<Store> {
-  try {
-    const store: Store = JSON.parse(await fs.readFile(storeFile(), 'utf8'));
+const storeFile = `${process.env.VERCEL_ENV === 'production' ? '' : 'preview/'}news/sector-flow.json`;
+async function readVersion(): Promise<{ state: Store; etag: string | null }> {
+    const blob = await get(storeFile, { access: 'private', useCache: false });
+    const store: Store = blob?.statusCode === 200 && blob.stream
+      ? JSON.parse(await new Response(blob.stream).text())
+      : { news: [], scenarios: [] };
     for (const item of [initialNews, nvidiaNews]) {
       if (!store.news.some(n => n.id === item.id || n.url === item.url)) store.news.push(item);
     }
-    return store;
-  }
-  catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
-  return { news: [initialNews, nvidiaNews], scenarios: [] };
+    return { state: store, etag: blob?.blob.etag || null };
 }
-let writes: Promise<unknown> = Promise.resolve();
-function updateStore<T>(action: (state: Store) => T) {
-  const job = writes.then(async () => {
-    const state = await readStore();
+async function readStore(): Promise<Store> { return (await readVersion()).state; }
+async function updateStore<T>(action: (state: Store) => T): Promise<T> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const { state, etag } = await readVersion();
     const result = action(state);
-    const target = storeFile();
-    await fs.mkdir(path.dirname(target), { recursive: true });
-    const temp = target + '.' + randomUUID();
-    await fs.writeFile(temp, JSON.stringify(state), { mode: 0o600 });
-    await fs.rename(temp, target);
-    return result;
-  });
-  writes = job.catch(() => {});
-  return job;
+    try {
+      await put(storeFile, JSON.stringify(state), { access: 'private', contentType: 'application/json', allowOverwrite: !!etag, ...(etag ? { ifMatch: etag } : {}) });
+      return result;
+    } catch (error) {
+      if (!(error instanceof Error) || !['BlobPreconditionFailedError', 'BlobAlreadyExistsError'].includes(error.name) || attempt === 2) throw error;
+    }
+  }
+  throw new Error('保存時に更新が競合しました。再試行してください。');
 }
 function validDay(value: unknown): value is string {
   return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value)) && shiftDate(value, 0) === value;
@@ -101,12 +96,7 @@ async function history(symbol: string, start: string, end: string): Promise<Hist
     if (!candles.length) throw Error('指定期間の日足がありません');
     return { candles, source: 'Yahoo Finance' };
   } catch (cause) {
-    const response = await callMoomooGateway('kline', { symbol, timeframe: '1d', reqNum: 1000 });
-    const bars = response.data.candles;
-    if (!response.data.success || response.data.source === 'quote-fallback' || !Array.isArray(bars)) throw cause;
-    const candles = (bars as Candle[]).filter(c => c.close > 0 && c.timeStr.slice(0, 10) >= start && c.timeStr.slice(0, 10) <= end);
-    if (!candles.length) throw cause;
-    return { candles, source: 'MooView KLine' };
+    throw cause;
   }
 }
 const cache = new Map<string, { until: number; value: Promise<History> }>();

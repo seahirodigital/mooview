@@ -1,7 +1,5 @@
 import type { Express } from 'express';
-import fs from 'fs/promises';
-import iconv from 'iconv-lite';
-import path from 'path';
+import { get, put } from '@vercel/blob';
 
 import {
   DEFAULT_HIGH_DIVIDEND_AUTOMATION_SETTINGS,
@@ -10,15 +8,14 @@ import {
   type HighDividendAutomationPayload,
   type HighDividendAutomationSettings,
   type HighDividendAutomationState,
-} from '../highDividend';
+} from '../highDividend.js';
 import type { ETFDataRow } from '../src/highDividend/types';
-import { notifyDiscordTextAndFilesToWebhook } from './discordNotifier';
-import { renderHighDividendDiscordCharts } from './highDividendChartRenderer';
-import { resolveWorkspaceSettingsDirectory } from './workspaceSettingsStore';
+import { notifyDiscordTextAndFilesToWebhook } from './discordNotifier.js';
+import { renderHighDividendDiscordCharts } from './highDividendChartRenderer.js';
 
-const CSV_URL = 'https://www.daiwa-am.co.jp/gxj/management_result_csv.php?code=1165&lang=ja';
+const CSV_URL = 'https://globalxetfs.co.jp/funds/563A/graph/day.json';
 const FUND_URL = 'https://globalxetfs.co.jp/funds/563A/index.html';
-const MOOVIEW_URL = 'https://mooview-oci.taild87712.ts.net/';
+const MOOVIEW_URL = 'https://mooview-silk.vercel.app/';
 const JAPAN_TIME_ZONE = 'Asia/Tokyo';
 const SETTINGS_FILE_NAME = 'high-dividend-automation-settings.json';
 const STATE_FILE_NAME = 'high-dividend-automation-state.json';
@@ -43,29 +40,21 @@ let schedulerTickInFlight = false;
 let writeQueue: Promise<unknown> = Promise.resolve();
 
 function settingsPath(): string {
-  return path.join(resolveWorkspaceSettingsDirectory(), SETTINGS_FILE_NAME);
+  return `${process.env.VERCEL_ENV === 'production' ? '' : 'preview/'}high-dividend/${SETTINGS_FILE_NAME}`;
 }
 
 function statePath(): string {
-  return path.join(resolveWorkspaceSettingsDirectory(), STATE_FILE_NAME);
+  return `${process.env.VERCEL_ENV === 'production' ? '' : 'preview/'}high-dividend/${STATE_FILE_NAME}`;
 }
 
 function dataPath(): string {
-  return path.join(resolveWorkspaceSettingsDirectory(), DATA_FILE_NAME);
+  return `${process.env.VERCEL_ENV === 'production' ? '' : 'preview/'}high-dividend/${DATA_FILE_NAME}`;
 }
 
 async function writeJsonAtomically(targetPath: string, value: unknown): Promise<void> {
-  const directory = path.dirname(targetPath);
-  await fs.mkdir(directory, { recursive: true, mode: 0o750 });
-  const temporaryPath = path.join(
-    directory,
-    `.${path.basename(targetPath)}.${process.pid}.${Date.now()}.tmp`,
-  );
-  await fs.writeFile(temporaryPath, `${JSON.stringify(value, null, 2)}\n`, {
-    encoding: 'utf8',
-    mode: 0o640,
-  });
-  await fs.rename(temporaryPath, targetPath);
+  const previous = await get(targetPath, { access: 'private', useCache: false });
+  const etag = previous?.blob.etag;
+  await put(targetPath, JSON.stringify(value), { access: 'private', allowOverwrite: !!etag, ...(etag ? { ifMatch: etag } : {}), contentType: 'application/json' });
 }
 
 function enqueueWrite<T>(operation: () => Promise<T>): Promise<T> {
@@ -75,12 +64,10 @@ function enqueueWrite<T>(operation: () => Promise<T>): Promise<T> {
 }
 
 async function readJsonFile<T>(targetPath: string, fallback: T): Promise<T> {
-  try {
-    return JSON.parse(await fs.readFile(targetPath, 'utf8')) as T;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return fallback;
-    throw error;
-  }
+  const result = await get(targetPath, { access: 'private', useCache: false });
+  if (!result) return fallback;
+  if (result.statusCode !== 200 || !result.stream) throw new Error('高配当データを読み込めません。');
+  return JSON.parse(await new Response(result.stream).text()) as T;
 }
 
 export async function readHighDividendAutomationSettings(): Promise<HighDividendAutomationSettings> {
@@ -117,52 +104,42 @@ async function readHighDividendSnapshot(): Promise<HighDividendSnapshot | null> 
   return snapshot && Array.isArray(snapshot.data) ? snapshot : null;
 }
 
-function parseNumber(value: string | undefined): number {
-  const number = Number.parseFloat((value || '').replace(/,/g, '').trim());
-  return Number.isFinite(number) ? number : 0;
-}
-
-function parseHighDividendCsv(text: string): ETFDataRow[] {
-  const lines = text.split(/\r?\n/).filter((line) => line.trim());
-  const rows: ETFDataRow[] = [];
-  for (let index = 1; index < lines.length; index += 1) {
-    const columns = lines[index].split(',').map((column) => column.replace(/^["']|["']$/g, '').trim());
-    if (columns.length < 2) continue;
-    const date = (columns[0] || '').replace(/[^\d]/g, '');
-    const nav = parseNumber(columns[1]);
-    if (!date || nav <= 0) continue;
-    const netAssets = parseNumber(columns[3]);
-    rows.push({
-      date,
-      nav,
-      change: parseNumber(columns[2]),
-      net_assets_mil: netAssets / 1_000_000,
-      net_assets: netAssets,
-      last_div_date: (columns[4] || '').replace(/[^\d]/g, ''),
-      last_div: parseNumber(columns[5]),
-      reinv_nav: parseNumber(columns[6]) || nav,
-      total_units: netAssets > 0 ? netAssets / nav : 0,
-    });
+export function parseHighDividendGraph(values: unknown): ETFDataRow[] {
+  if (!Array.isArray(values)) throw new Error('公式の価額履歴の形式が正しくありません。');
+  let lastDividendDate = '';
+  let lastDividend = 0;
+  let previousNav = 0;
+  const data: ETFDataRow[] = [];
+  for (const row of values) {
+    if (!Array.isArray(row)) continue;
+    const timestamp = Number(row[0]);
+    const nav = Number(row[3]);
+    const netAssets = Number(row[1]);
+    if (!Number.isFinite(timestamp) || !Number.isFinite(nav) || nav <= 0 || !Number.isFinite(netAssets)) continue;
+    const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(timestamp)).replace(/-/g, '');
+    const dividend = Number(row[4]);
+    if (row[4] !== null && row[4] !== '' && row[4] !== '-' && Number.isFinite(dividend) && dividend >= 0) {
+      lastDividendDate = date;
+      lastDividend = dividend;
+    }
+    data.push({ date, nav, change: previousNav ? nav - previousNav : 0, net_assets: netAssets, net_assets_mil: netAssets / 1_000_000, last_div_date: lastDividendDate, last_div: lastDividend, reinv_nav: Number(row[2]) || nav, total_units: netAssets > 0 ? netAssets / nav : 0 });
+    previousNav = nav;
   }
-  rows.sort((left, right) => left.date.localeCompare(right.date));
-  if (rows.length === 0) {
-    throw new Error('公式CSVから有効な563Aデータを取得できませんでした。');
-  }
-  return rows;
+  if (!data.length) throw new Error('公式の価額履歴に有効なデータがありません。');
+  return data;
 }
 
 export async function fetchHighDividendData(): Promise<HighDividendSnapshot> {
   const response = await fetch(CSV_URL, {
     headers: {
-      Accept: 'text/csv,text/plain,*/*',
+      Accept: 'application/json,*/*',
       'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
     },
   });
   if (!response.ok) {
-    throw new Error(`公式CSVの取得に失敗しました（HTTP ${response.status}）。`);
+    throw new Error(`公式の価額履歴を取得できません（HTTP ${response.status}）。`);
   }
-  const buffer = Buffer.from(await response.arrayBuffer());
-  const data = parseHighDividendCsv(iconv.decode(buffer, 'Shift_JIS'));
+  const data = parseHighDividendGraph(await response.json());
   const snapshot: HighDividendSnapshot = {
     source: CSV_URL,
     fetchedAt: new Date().toISOString(),

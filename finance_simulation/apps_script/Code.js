@@ -33,6 +33,13 @@ const FREQUENCY_LABELS = {
   quarterly: '四半期型 (3/6/9/12月)',
   annual: '年1回型 (12月)',
 };
+// 配当実績の証券会社別系列（過去実績）。アプリ types の DIVIDEND_ACTUAL_BROKERS と同一。
+// 過去月は証券会社別、今後は銘柄別。同じ月に両方入れると二重計上になる。
+const DIVIDEND_ACTUAL_BROKERS = [
+  { id: 'broker_matsui', label: '松井証券' },
+  { id: 'broker_sbi', label: 'SBI証券' },
+  { id: 'broker_webull', label: 'Webull証券' },
+];
 const CASHFLOW_CATEGORY_LABELS = {
   fixed: '固定費', variable: '変動費', tax: '税金', other: 'その他',
   dividend: '配当', allowance: '傷病手当', affiliate: 'アフィリエイト',
@@ -259,7 +266,7 @@ function freezeMonthEndSnapshot() {
       frozenAt: new Date().toISOString(),
       categoryTotals: categoryTotals,
       netWorth: Math.round(Object.keys(categoryTotals).reduce(function (sum, key) { return sum + categoryTotals[key]; }, 0) * 10) / 10,
-      dividendActualTotal: Math.round(dividendActualTotal * 100) / 100,
+      dividendActualTotal: Math.round(dividendActualTotal * 10000) / 10000,
       incomeTotal: Math.round(state.incomes.reduce(function (sum, item) { return sum + number_(item.amount); }, 0) * 10) / 10,
       expenseTotal: Math.round(state.expenses.reduce(function (sum, item) { return sum + number_(item.amount); }, 0) * 10) / 10,
     };
@@ -774,20 +781,26 @@ function writeLedgerSheet_(spreadsheet, state) {
   const actualHeaders = ['銘柄'].concat(months).concat(['同期用ID']);
   const actualMonthLabelToKey = {};
   months.forEach(function (month) { actualMonthLabelToKey[month] = month; });
-  const actualRows = state.dividendStocks.map(function (d) {
-    const byMonth = state.dividendActuals[d.id] || {};
+  const actualSeries = DIVIDEND_ACTUAL_BROKERS.map(function (broker) {
+    return { id: broker.id, label: broker.label, nameKeys: [broker.label] };
+  }).concat(state.dividendStocks.map(function (d) {
+    return { id: d.id, label: (d.ticker || '') + ' ' + (d.name || ''),
+      nameKeys: [(d.ticker || '') + ' ' + (d.name || ''), d.name, d.ticker] };
+  }));
+  const actualRows = actualSeries.map(function (seriesItem) {
+    const byMonth = state.dividendActuals[seriesItem.id] || {};
     const monthCells = {};
     months.forEach(function (m) { monthCells[m] = byMonth[m] === undefined ? '' : byMonth[m]; });
-    return { id: d.id, nameKeys: [(d.ticker || '') + ' ' + (d.name || ''), d.name, d.ticker],
-      cells: { '銘柄': (d.ticker || '') + ' ' + (d.name || ''), '同期用ID': d.id }, monthCells: monthCells };
+    return { id: seriesItem.id, nameKeys: seriesItem.nameKeys,
+      cells: { '銘柄': seriesItem.label, '同期用ID': seriesItem.id }, monthCells: monthCells };
   });
-  // アプリの配当実績グラフと同一の月次合計（全銘柄合計、小数2桁丸め）。
+  // アプリの配当実績グラフと同一の月次合計（証券会社別＋銘柄別、小数4桁丸め）。
   const totalMonthCells = {};
   months.forEach(function (m) {
-    const total = state.dividendStocks.reduce(function (sum, d) {
-      return sum + number_(state.dividendActuals[d.id] && state.dividendActuals[d.id][m]);
+    const total = actualSeries.reduce(function (sum, seriesItem) {
+      return sum + number_(state.dividendActuals[seriesItem.id] && state.dividendActuals[seriesItem.id][m]);
     }, 0);
-    totalMonthCells[m] = Math.round(total * 100) / 100;
+    totalMonthCells[m] = Math.round(total * 10000) / 10000;
   });
   actualRows.push({ id: 'row_dividend_actual_total', nameKeys: ['月次合計'],
     cells: { '銘柄': '月次合計', '同期用ID': 'row_dividend_actual_total' }, monthCells: totalMonthCells });
@@ -1319,6 +1332,12 @@ function refreshFromVisibleSheets_(spreadsheet, baseState) {
       // 同期用ID優先、無ければ銘柄名（ティッカー 銘柄名／銘柄名／ティッカー）で照合する。
       let stockId = normCellText_(actuals.get(row, '同期用ID'));
       if (stockId === 'row_dividend_actual_total') return;
+      if (!stockId) {
+        const broker = DIVIDEND_ACTUAL_BROKERS.filter(function (candidate) {
+          return label === candidate.label;
+        })[0];
+        if (broker) stockId = broker.id;
+      }
       if (!stockId) {
         const stock = result.dividendStocks.filter(function (candidate) {
           return label === ((candidate.ticker || '') + ' ' + (candidate.name || '')).trim()

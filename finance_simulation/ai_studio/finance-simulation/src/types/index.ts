@@ -158,8 +158,16 @@ export interface SimulationConfig {
   targetAmount?: number;
 }
 
-// 配当実績: 銘柄ID -> 'YYYY-MM' -> 実績額（万円、手入力）
+// 配当実績: 系列ID -> 'YYYY-MM' -> 実績額（万円、手入力）。
+// 系列は銘柄IDに加え、過去実績用の証券会社別系列（broker_*）を含む。
+// 過去月は証券会社別、今後は銘柄別に入力し、同じ月に両方入れると二重計上になる。
 export type DividendActuals = Record<string, Record<string, number>>;
+
+export const DIVIDEND_ACTUAL_BROKERS = [
+  { id: 'broker_matsui', label: '松井証券' },
+  { id: 'broker_sbi', label: 'SBI証券' },
+  { id: 'broker_webull', label: 'Webull証券' },
+] as const;
 
 // 月末固定スナップショット: 'YYYY-MM' -> 固定値。過去月はこれを表示し、
 // リアルタイム同期や現在値の変化では書き換えない。

@@ -1416,7 +1416,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setDividendActuals((previous) => {
       const byMonth = { ...(previous[stockId] || {}) };
       if (amount === null || !Number.isFinite(amount)) delete byMonth[monthKey];
-      else byMonth[monthKey] = Math.round(amount * 100) / 100;
+      else byMonth[monthKey] = Math.round(amount * 10000) / 10000;
       const next = { ...previous, [stockId]: byMonth };
       try { localStorage.setItem(STORAGE_KEY + '_dividend_actuals', JSON.stringify(next)); } catch {}
       return next;
@@ -1533,7 +1533,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           frozenAt: new Date().toISOString(),
           categoryTotals,
           netWorth: Math.round(Object.values(categoryTotals).reduce<number>((a, b) => a + Number(b), 0) * 10) / 10,
-          dividendActualTotal: Math.round(dividendActualTotal * 100) / 100,
+          dividendActualTotal: Math.round(dividendActualTotal * 10000) / 10000,
         };
         changed = true;
       });

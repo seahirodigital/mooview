@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bar, BarChart, CartesianGrid, LabelList, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis,
-  usePlotArea, useXAxisScale, useYAxisScale,
 } from 'recharts';
 import { DIVIDEND_ACTUAL_BROKERS } from '../../types';
 import type { DividendActuals, DividendStock } from '../../types';
@@ -99,43 +98,6 @@ interface Props {
 
 type ChartRow = Record<string, string | number>;
 
-// 予測配当の薄い灰色の縦棒。実績の積み上げ棒の後ろに、少し太く描く。
-const ForecastBars: React.FC<{ data: ChartRow[]; isDark: boolean }> = ({ data, isDark }) => {
-  const xScale = useXAxisScale();
-  const yScale = useYAxisScale();
-  const plotArea = usePlotArea();
-  if (!xScale || !yScale || !plotArea) return null;
-  const zeroY = yScale(0);
-  if (zeroY === undefined) return null;
-  // 隣り合う月の中心間隔から棒幅を決める。
-  const centers = data.map((row) => xScale(row.label, { position: 'middle' }));
-  const spacing = centers.length > 1 && centers[0] !== undefined && centers[1] !== undefined
-    ? Math.abs(centers[1] - centers[0])
-    : 24;
-  const barWidth = Math.max(6, spacing * 0.82);
-  return (
-    <g aria-hidden="true">
-      {data.map((row, index) => {
-        const forecast = Number(row.forecast) || 0;
-        const center = centers[index];
-        if (forecast <= 0 || center === undefined) return null;
-        const topY = yScale(forecast);
-        if (topY === undefined) return null;
-        return (
-          <rect
-            key={String(row.monthKey)}
-            x={center - barWidth / 2}
-            y={topY}
-            width={barWidth}
-            height={Math.max(0, zeroY - topY)}
-            fill={isDark ? 'rgba(235,235,245,0.28)' : 'rgba(60,60,67,0.22)'}
-          />
-        );
-      })}
-    </g>
-  );
-};
-
 // 配当実績の月額積み上げ棒グラフ（証券会社別＋銘柄別、未入力は0）。
 export const DividendActualsStackedChart: React.FC<Props> = ({
   months, series, dividendActuals, isDark, showLegend = true, tickFontSize = 11, angledLabels = false,
@@ -173,10 +135,11 @@ export const DividendActualsStackedChart: React.FC<Props> = ({
 
   // axisOnly: 横スクロール時に左へ固定するY軸だけの描画。hideYAxis: スクロール側（軸は固定側に出す）。
   const renderChart = (options?: { axisOnly?: boolean; hideYAxis?: boolean }) => (
-    <BarChart data={chartData} margin={{ top: 14, right: options?.axisOnly ? 0 : 4, bottom: 0, left: 0 }}>
+    <BarChart data={chartData} barCategoryGap="16%" barGap="-100%" margin={{ top: 14, right: options?.axisOnly ? 0 : 4, bottom: 0, left: 0 }}>
       {!options?.axisOnly && <CartesianGrid strokeDasharray="3 3" opacity={0.25} />}
       <XAxis
-        dataKey="label"
+        dataKey="monthKey"
+        tickFormatter={(value: string) => months.find((month) => month.monthKey === value)?.label || value}
         tick={options?.axisOnly ? false : { fontSize: tickFontSize }}
         axisLine={!options?.axisOnly}
         tickLine={!options?.axisOnly}
@@ -184,9 +147,10 @@ export const DividendActualsStackedChart: React.FC<Props> = ({
       />
       <YAxis hide={options?.hideYAxis} tick={{ fontSize: tickFontSize }} unit="万" width={44} domain={[0, yMax ?? 'auto']} />
       {!options?.axisOnly && <Tooltip
+        cursor={false}
         content={({ active, payload }: any) => {
           if (!active || !payload?.length) return null;
-          const rows = payload.filter((entry: any) => Number(entry.value) > 0);
+          const rows = payload.filter((entry: any) => entry.dataKey !== 'forecast' && Number(entry.value) > 0);
           const row = payload[0]?.payload || {};
           const total = Number(row.total) || 0;
           const forecast = Number(row.forecastRaw) || 0;
@@ -224,13 +188,23 @@ export const DividendActualsStackedChart: React.FC<Props> = ({
         }}
       />}
       {showLegend && !options?.axisOnly && <Legend wrapperStyle={{ fontSize: 11 }} />}
-      {hasForecast && !options?.axisOnly && <ForecastBars data={chartData} isDark={isDark} />}
+      {hasForecast && !options?.axisOnly && (
+        <Bar
+          dataKey="forecast"
+          name="予測"
+          stackId="forecast"
+          fill={isDark ? 'rgba(235,235,245,0.38)' : 'rgba(60,60,67,0.30)'}
+          maxBarSize={22}
+          isAnimationActive={false}
+        />
+      )}
       {series.map((item, index) => (
         <Bar
           key={item.id}
           dataKey={item.id}
           name={item.label}
           stackId="dividendActuals"
+          maxBarSize={hasForecast && !options?.axisOnly ? 14 : undefined}
           fill={options?.axisOnly ? 'transparent' : DIVIDEND_ACTUAL_SERIES_COLORS[index % DIVIDEND_ACTUAL_SERIES_COLORS.length]}
         >
           {scrollable && !options?.axisOnly && index === series.length - 1 && (
